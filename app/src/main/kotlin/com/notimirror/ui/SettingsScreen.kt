@@ -5,11 +5,12 @@ import android.net.Uri
 import android.provider.Settings
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -126,18 +127,18 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
                     ListItem(
                         headlineContent = { Text("横幅样式") },
                         supportingContent = {
-                            LazyRow(
+                            Row(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.padding(top = 6.dp)
+                                modifier = Modifier
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(top = 6.dp)
                             ) {
-                                items(
-                                    listOf(
-                                        "video_game_capsule" to "视频/游戏胶囊",
-                                        "card" to "标准卡片",
-                                        "landscape_capsule" to "全部横屏胶囊",
-                                        "capsule" to "始终胶囊"
-                                    )
-                                ) { (mode, label) ->
+                                listOf(
+                                    "video_game_capsule" to "视频/游戏胶囊",
+                                    "card" to "标准卡片",
+                                    "landscape_capsule" to "全部横屏胶囊",
+                                    "capsule" to "始终胶囊"
+                                ).forEach { (mode, label) ->
                                     FilterChip(
                                         selected = bannerStyleMode == mode,
                                         onClick = { vm.setBannerStyleMode(mode) },
@@ -324,8 +325,11 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
                     }
                     if (blockedKeywords.isNotEmpty()) {
                         Spacer(Modifier.height(8.dp))
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(blockedKeywords.sorted(), key = { it }) { keyword ->
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.horizontalScroll(rememberScrollState())
+                        ) {
+                            blockedKeywords.sorted().forEach { keyword ->
                                 InputChip(
                                     selected = false,
                                     onClick = { vm.removeBlockedKeyword(keyword) },
