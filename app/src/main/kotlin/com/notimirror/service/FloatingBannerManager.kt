@@ -59,6 +59,7 @@ data class BannerPayload(
     val silent: Boolean = false,
     val onlyUpdateIfVisible: Boolean = false,
     val durationMs: Long = DEFAULT_BANNER_DISPLAY_MS,
+    val bannerStyleMode: String = "landscape_capsule",
     val openTargetAppOnTap: Boolean = true,
     val autoCopyOtp: Boolean = true
 )
@@ -83,6 +84,9 @@ class FloatingBannerManager(private val context: Context) {
     private val pendingQueue = ArrayDeque<BannerPayload>()
     private var dismissRunnable: Runnable? = null
     private var activeRingtone: Ringtone? = null
+
+    /** Invoked ONLY when the user explicitly swipes away a banner (not on auto-timeout). */
+    var onUserSwipedDismiss: ((uids: Set<Int>) -> Unit)? = null
 
     fun canDrawOverlays(): Boolean = Settings.canDrawOverlays(context)
 
@@ -233,6 +237,9 @@ class FloatingBannerManager(private val context: Context) {
 
         val isDark = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
+        val isLandscape = context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val useCapsule = item.bannerStyleMode == "capsule" ||
+            (item.bannerStyleMode == "landscape_capsule" && isLandscape)
 
         val cardBgColor = if (isDark) Color.parseColor("#F224262B") else Color.parseColor("#F8FFFFFF")
         val cardBorderColor = if (isDark) Color.parseColor("#2AFFFFFF") else Color.parseColor("#18000000")
@@ -242,18 +249,18 @@ class FloatingBannerManager(private val context: Context) {
         val otpBgColor = if (isDark) Color.parseColor("#FF0A84FF") else Color.parseColor("#FF007AFF")
 
         val screenWidthPx = context.resources.displayMetrics.widthPixels
-        val maxCardWidthPx = dp(440)
+        val maxCardWidthPx = if (useCapsule) dp(380) else dp(440)
         val bannerWidthPx = minOf(screenWidthPx - dp(24), maxCardWidthPx)
 
         val rootContainer = FrameLayout(context).apply {
             clipChildren = false
             clipToPadding = false
-            setPadding(dp(4), dp(4), dp(4), dp(12))
+            setPadding(dp(4), dp(4), dp(4), dp(10))
         }
 
         val cardBackground = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(22).toFloat()
+            cornerRadius = if (useCapsule) dp(999).toFloat() else dp(22).toFloat()
             setColor(cardBgColor)
             setStroke(dp(1), cardBorderColor)
         }
@@ -263,17 +270,22 @@ class FloatingBannerManager(private val context: Context) {
             gravity = Gravity.CENTER_VERTICAL
             background = cardBackground
             elevation = dp(10).toFloat()
-            setPadding(dp(14), dp(12), dp(14), dp(12))
+            if (useCapsule) {
+                setPadding(dp(10), dp(7), dp(12), dp(7))
+            } else {
+                setPadding(dp(14), dp(12), dp(14), dp(12))
+            }
             layoutParams = FrameLayout.LayoutParams(
-                bannerWidthPx,
+                if (useCapsule) FrameLayout.LayoutParams.WRAP_CONTENT else bannerWidthPx,
                 FrameLayout.LayoutParams.WRAP_CONTENT
             )
         }
 
         // Left: Original iOS app icon
+        val iconSizePx = if (useCapsule) dp(26) else dp(44)
         val iconView = ImageView(context).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44)).apply {
-                marginEnd = dp(12)
+            layoutParams = LinearLayout.LayoutParams(iconSizePx, iconSizePx).apply {
+                marginEnd = if (useCapsule) dp(8) else dp(12)
             }
             scaleType = ImageView.ScaleType.FIT_CENTER
             if (item.icon != null) {
@@ -282,79 +294,119 @@ class FloatingBannerManager(private val context: Context) {
         }
         card.addView(iconView)
 
-        // Middle: Title + Message column
-        val textColumn = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-
-        val headerRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-        }
-
         val displayTitle = item.title.ifBlank { item.appName.ifBlank { "iPhone 通知" } }
-        val titleView = TextView(context).apply {
-            text = displayTitle
-            setTextColor(titleColor)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        headerRow.addView(titleView)
 
-        val metaText = buildString {
-            if (item.appName.isNotBlank() && item.appName != displayTitle) {
-                append(item.appName)
+        if (useCapsule) {
+            // Ultra-compact single-line mini capsule for full-screen video / gaming / landscape
+            val latestLine = item.message.lines().lastOrNull { it.isNotBlank() }.orEmpty()
+            val capsuleSummary = if (latestLine.isNotBlank()) {
+                "$displayTitle：$latestLine"
+            } else {
+                displayTitle
             }
-            if (pendingQueue.isNotEmpty()) {
-                if (isNotEmpty()) append(" · ")
-                append("+${pendingQueue.size}")
-            }
-        }
-        if (metaText.isNotBlank()) {
-            val appNameView = TextView(context).apply {
-                text = metaText
-                setTextColor(metaColor)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            val capsuleText = TextView(context).apply {
+                text = capsuleSummary
+                setTextColor(titleColor)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
+                maxWidth = bannerWidthPx - dp(if (item.otpCode != null) 140 else 64)
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    marginStart = dp(8)
-                }
+                )
             }
-            headerRow.addView(appNameView)
-        }
+            card.addView(capsuleText)
 
-        textColumn.addView(headerRow)
+            if (pendingQueue.isNotEmpty()) {
+                val queueBadge = TextView(context).apply {
+                    text = "+${pendingQueue.size}"
+                    setTextColor(metaColor)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply {
+                        marginStart = dp(6)
+                    }
+                }
+                card.addView(queueBadge)
+            }
+        } else {
+            // Standard rich card layout
+            val textColumn = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
 
-        if (item.message.isNotBlank()) {
-            val messageView = TextView(context).apply {
-                text = item.message
-                setTextColor(bodyColor)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-                maxLines = MAX_MERGED_LINES
-                ellipsize = TextUtils.TruncateAt.END
+            val headerRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    topMargin = dp(2)
+                )
+            }
+
+            val titleView = TextView(context).apply {
+                text = displayTitle
+                setTextColor(titleColor)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            headerRow.addView(titleView)
+
+            val metaText = buildString {
+                if (item.appName.isNotBlank() && item.appName != displayTitle) {
+                    append(item.appName)
+                }
+                if (pendingQueue.isNotEmpty()) {
+                    if (isNotEmpty()) append(" · ")
+                    append("+${pendingQueue.size}")
                 }
             }
-            textColumn.addView(messageView)
-        }
+            if (metaText.isNotBlank()) {
+                val appNameView = TextView(context).apply {
+                    text = metaText
+                    setTextColor(metaColor)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply {
+                        marginStart = dp(8)
+                    }
+                }
+                headerRow.addView(appNameView)
+            }
 
-        card.addView(textColumn)
+            textColumn.addView(headerRow)
+
+            if (item.message.isNotBlank()) {
+                val messageView = TextView(context).apply {
+                    text = item.message
+                    setTextColor(bodyColor)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                    maxLines = MAX_MERGED_LINES
+                    ellipsize = TextUtils.TruncateAt.END
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply {
+                        topMargin = dp(2)
+                    }
+                }
+                textColumn.addView(messageView)
+            }
+
+            card.addView(textColumn)
+        }
 
         // Right (optional): One-tap OTP copy pill button
         val otp = item.otpCode
@@ -367,15 +419,19 @@ class FloatingBannerManager(private val context: Context) {
             val otpButton = TextView(context).apply {
                 text = if (otpAutoCopied) "已复制 $otp" else "复制 $otp"
                 setTextColor(Color.WHITE)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, if (useCapsule) 11.5f else 12.5f)
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
                 background = pillBg
-                setPadding(dp(10), dp(7), dp(10), dp(7))
+                if (useCapsule) {
+                    setPadding(dp(8), dp(4), dp(8), dp(4))
+                } else {
+                    setPadding(dp(10), dp(7), dp(10), dp(7))
+                }
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply {
-                    marginStart = dp(10)
+                    marginStart = dp(8)
                 }
                 setOnClickListener {
                     copyToClipboard(otp)
@@ -422,10 +478,14 @@ class FloatingBannerManager(private val context: Context) {
                         dismissCurrent(animate = false)
                         openTargetOrFallback(item)
                     } else if (dy < -dp(32) || abs(dx) > dp(72)) {
+                        val swipedUids = currentMergedUids.toSet()
                         val slideX = if (abs(dx) > dp(72)) {
                             if (dx > 0) bannerWidthPx.toFloat() else -bannerWidthPx.toFloat()
                         } else 0f
                         dismissCurrent(animate = true, slideX = slideX)
+                        if (swipedUids.isNotEmpty()) {
+                            onUserSwipedDismiss?.invoke(swipedUids)
+                        }
                     } else {
                         v.animate().translationX(0f).translationY(0f).setDuration(150).start()
                     }
@@ -446,7 +506,7 @@ class FloatingBannerManager(private val context: Context) {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            y = statusBarHeight + dp(8)
+            y = statusBarHeight + dp(if (useCapsule) 4 else 8)
         }
 
         try {

@@ -26,8 +26,10 @@ class AppSettings(private val context: Context) {
         val ONBOARDING_DONE = booleanPreferencesKey("onboarding_done")
         val SHOW_ANDROID_NOTIFICATIONS = booleanPreferencesKey("show_android_notifications")
         val FLOATING_BANNER_ENABLED = booleanPreferencesKey("floating_banner_enabled")
+        val BANNER_STYLE_MODE = stringPreferencesKey("banner_style_mode")
         val BANNER_DURATION_SEC = intPreferencesKey("banner_duration_sec")
         val BANNER_SOUND_ENABLED = booleanPreferencesKey("banner_sound_enabled")
+        val SYNC_DISMISS_TO_IPHONE = booleanPreferencesKey("sync_dismiss_to_iphone")
         val AUTO_COPY_OTP = booleanPreferencesKey("auto_copy_otp")
         val OPEN_TARGET_APP_ON_TAP = booleanPreferencesKey("open_target_app_on_tap")
         val BLOCKED_KEYWORDS = stringPreferencesKey("blocked_keywords")
@@ -45,8 +47,11 @@ class AppSettings(private val context: Context) {
     val onboardingDone: Flow<Boolean> = context.dataStore.data.map { it[Keys.ONBOARDING_DONE] ?: false }
     val showAndroidNotifications: Flow<Boolean> = context.dataStore.data.map { it[Keys.SHOW_ANDROID_NOTIFICATIONS] ?: true }
     val floatingBannerEnabled: Flow<Boolean> = context.dataStore.data.map { it[Keys.FLOATING_BANNER_ENABLED] ?: true }
+    /** "card" | "landscape_capsule" | "capsule" */
+    val bannerStyleMode: Flow<String> = context.dataStore.data.map { it[Keys.BANNER_STYLE_MODE] ?: "landscape_capsule" }
     val bannerDurationSec: Flow<Int> = context.dataStore.data.map { (it[Keys.BANNER_DURATION_SEC] ?: 5).coerceIn(2, 12) }
     val bannerSoundEnabled: Flow<Boolean> = context.dataStore.data.map { it[Keys.BANNER_SOUND_ENABLED] ?: true }
+    val syncDismissToIPhone: Flow<Boolean> = context.dataStore.data.map { it[Keys.SYNC_DISMISS_TO_IPHONE] ?: true }
     val autoCopyOtp: Flow<Boolean> = context.dataStore.data.map { it[Keys.AUTO_COPY_OTP] ?: true }
     val openTargetAppOnTap: Flow<Boolean> = context.dataStore.data.map { it[Keys.OPEN_TARGET_APP_ON_TAP] ?: true }
     val blockedKeywords: Flow<Set<String>> = context.dataStore.data.map { prefs ->
@@ -69,8 +74,10 @@ class AppSettings(private val context: Context) {
     suspend fun setOnboardingDone(v: Boolean) = context.dataStore.edit { it[Keys.ONBOARDING_DONE] = v }
     suspend fun setShowAndroidNotifications(v: Boolean) = context.dataStore.edit { it[Keys.SHOW_ANDROID_NOTIFICATIONS] = v }
     suspend fun setFloatingBannerEnabled(v: Boolean) = context.dataStore.edit { it[Keys.FLOATING_BANNER_ENABLED] = v }
+    suspend fun setBannerStyleMode(mode: String) = context.dataStore.edit { it[Keys.BANNER_STYLE_MODE] = mode }
     suspend fun setBannerDurationSec(v: Int) = context.dataStore.edit { it[Keys.BANNER_DURATION_SEC] = v.coerceIn(2, 12) }
     suspend fun setBannerSoundEnabled(v: Boolean) = context.dataStore.edit { it[Keys.BANNER_SOUND_ENABLED] = v }
+    suspend fun setSyncDismissToIPhone(v: Boolean) = context.dataStore.edit { it[Keys.SYNC_DISMISS_TO_IPHONE] = v }
     suspend fun setAutoCopyOtp(v: Boolean) = context.dataStore.edit { it[Keys.AUTO_COPY_OTP] = v }
     suspend fun setOpenTargetAppOnTap(v: Boolean) = context.dataStore.edit { it[Keys.OPEN_TARGET_APP_ON_TAP] = v }
     suspend fun addBlockedKeyword(keyword: String) {

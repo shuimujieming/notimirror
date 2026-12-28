@@ -233,8 +233,16 @@ fun DashboardScreen(
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            items(visibleNotifications, key = { it.uid }) { notif ->
-                                NotificationCard(notif, showBody, vm.repository)
+                            items(
+                                visibleNotifications,
+                                key = { "${it.isLiveSession}_${it.uid}_${it.receivedAt.toEpochMilli()}_${it.appIdentifier.hashCode()}" }
+                            ) { notif ->
+                                NotificationCard(
+                                    notif = notif,
+                                    showBody = showBody,
+                                    repository = vm.repository,
+                                    onDismissOnIPhone = { uid -> vm.dismissOnIPhone(uid) }
+                                )
                             }
                         }
                     }
@@ -295,7 +303,8 @@ private fun EmptyState(connectionState: ConnectionState, onNavigatePairing: () -
 private fun NotificationCard(
     notif: IPhoneNotification,
     showBody: Boolean,
-    repository: com.notimirror.data.NotificationRepository
+    repository: com.notimirror.data.NotificationRepository,
+    onDismissOnIPhone: (Int) -> Boolean
 ) {
     val context = LocalContext.current
     val appDisplayNames by repository.appDisplayNames.collectAsState()
@@ -410,47 +419,71 @@ private fun NotificationCard(
                     )
                 }
 
-                if (otpCode != null || canOpenLocalApp || notif.eventFlags.isImportant) {
+                val canDismissRemote = notif.isLiveSession && notif.eventFlags.hasNegativeAction
+                if (otpCode != null || canOpenLocalApp || canDismissRemote || notif.eventFlags.isImportant) {
                     Spacer(Modifier.height(6.dp))
-                    Row(
+                    LazyRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         if (otpCode != null) {
-                            AssistChip(
-                                onClick = {
-                                    repository.copyTextToClipboard(otpCode)
-                                    Toast.makeText(context, "已复制验证码：$otpCode", Toast.LENGTH_SHORT).show()
-                                },
-                                label = { Text("复制验证码 $otpCode") },
-                                leadingIcon = {
-                                    Icon(
-                                        Icons.Default.ContentCopy,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                            )
+                            item {
+                                AssistChip(
+                                    onClick = {
+                                        repository.copyTextToClipboard(otpCode)
+                                        Toast.makeText(context, "已复制验证码：$otpCode", Toast.LENGTH_SHORT).show()
+                                    },
+                                    label = { Text("复制验证码 $otpCode") },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Default.ContentCopy,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                )
+                            }
                         }
                         if (canOpenLocalApp) {
-                            AssistChip(
-                                onClick = {
-                                    AppJumpMapper.resolveLaunchIntent(context, notif.appIdentifier)?.let { intent ->
-                                        runCatching { context.startActivity(intent) }
+                            item {
+                                AssistChip(
+                                    onClick = {
+                                        AppJumpMapper.resolveLaunchIntent(context, notif.appIdentifier)?.let { intent ->
+                                            runCatching { context.startActivity(intent) }
+                                        }
+                                    },
+                                    label = { Text("打开应用") },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.AutoMirrored.Filled.OpenInNew,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
                                     }
-                                },
-                                label = { Text("打开应用") },
-                                leadingIcon = {
-                                    Icon(
-                                        Icons.AutoMirrored.Filled.OpenInNew,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                            )
+                                )
+                            }
+                        }
+                        if (canDismissRemote) {
+                            item {
+                                AssistChip(
+                                    onClick = {
+                                        if (onDismissOnIPhone(notif.uid)) {
+                                            Toast.makeText(context, "已同步清除 iPhone 通知", Toast.LENGTH_SHORT).show()
+                                        }
+                                    },
+                                    label = { Text("清 iPhone") },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Default.Done,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                )
+                            }
                         }
                         if (notif.eventFlags.isImportant) {
-                            Badge { Text("重要") }
+                            item { Badge { Text("重要") } }
                         }
                     }
                 }

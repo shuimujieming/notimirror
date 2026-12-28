@@ -12,6 +12,9 @@ import com.notimirror.utils.AppNameFormatter
 import com.notimirror.utils.OtpExtractor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -25,9 +28,16 @@ class NotificationRepository(
     private val appSettings: AppSettings
 ) {
     private val notificationHelper = NotificationHelper(context)
+    private val historyStore = NotificationHistoryStore(context)
     val floatingBannerManager = FloatingBannerManager(context)
     val appIconCache = AppIconCache(context)
-    private val scope = CoroutineScope(Dispatchers.Main)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var historySaveJob: Job? = null
+
+    /** Wired by AppContainer to send ANCS PerformNotificationAction(NEGATIVE) back to iPhone. */
+    var onDismissOnIPhone: ((Int) -> Unit)? = null
+
     @Volatile
     private var showAndroidNotifications = true
     @Volatile
@@ -35,9 +45,13 @@ class NotificationRepository(
     @Volatile
     private var floatingBannerEnabled = true
     @Volatile
+    private var bannerStyleMode = "landscape_capsule"
+    @Volatile
     private var bannerDurationSec = 5
     @Volatile
     private var bannerSoundEnabled = true
+    @Volatile
+    private var syncDismissToIPhone = true
     @Volatile
     private var autoCopyOtp = true
     @Volatile
@@ -65,6 +79,28 @@ class NotificationRepository(
     val appDisplayNames: StateFlow<Map<String, String>> = _appDisplayNames.asStateFlow()
 
     init {
+        // Load persisted notification history on startup so reboot/kill never loses past messages
+        ioScope.launch {
+            val saved = historyStore.load()
+            if (saved.isNotEmpty()) {
+                _notifications.update { current ->
+                    val existingKeys = current.map { dedupKey(it) }.toSet()
+                    val filteredSaved = saved.filter { dedupKey(it) !in existingKeys }
+                    (current + filteredSaved).take(100)
+                }
+                saved.map { it.appIdentifier }.distinct().forEach { appIconCache.fetchIconIfNeeded(it) }
+            }
+        }
+
+        // Sync explicit banner swipe-to-dismiss back to iPhone when enabled
+        floatingBannerManager.onUserSwipedDismiss = { swipedUids ->
+            if (syncDismissToIPhone) {
+                swipedUids.forEach { uid ->
+                    if (uid >= 0) dismissOnIPhone(uid)
+                }
+            }
+        }
+
         // Observe the setting for showing Android notifications
         appSettings.showAndroidNotifications.onEach { enabled ->
             showAndroidNotifications = enabled
@@ -78,12 +114,20 @@ class NotificationRepository(
             floatingBannerEnabled = enabled
         }.launchIn(scope)
 
+        appSettings.bannerStyleMode.onEach { mode ->
+            bannerStyleMode = mode
+        }.launchIn(scope)
+
         appSettings.bannerDurationSec.onEach { sec ->
             bannerDurationSec = sec
         }.launchIn(scope)
 
         appSettings.bannerSoundEnabled.onEach { enabled ->
             bannerSoundEnabled = enabled
+        }.launchIn(scope)
+
+        appSettings.syncDismissToIPhone.onEach { enabled ->
+            syncDismissToIPhone = enabled
         }.launchIn(scope)
 
         appSettings.autoCopyOtp.onEach { enabled ->
@@ -125,23 +169,53 @@ class NotificationRepository(
 
     fun addOrUpdate(notification: IPhoneNotification) {
         _notifications.update { current ->
-            val index = current.indexOfFirst { it.uid == notification.uid }
+            val index = current.indexOfFirst { it.isLiveSession && it.uid == notification.uid }
             if (index >= 0) {
-                current.toMutableList().also { it[index] = notification }
+                current.toMutableList().also { it[index] = notification.copy(isLiveSession = true) }
             } else {
                 // Cap at 100 most recent notifications to avoid performance issues
-                (listOf(notification) + current).take(100)
+                (listOf(notification.copy(isLiveSession = true)) + current).take(100)
             }
         }
     }
 
+    fun markSessionDisconnected() {
+        _notifications.update { current ->
+            current.map { if (it.isLiveSession) it.copy(isLiveSession = false) else it }
+        }
+    }
+
+    /**
+     * Sends ANCS PerformNotificationAction(NEGATIVE) back to iPhone to clear the notification
+     * on the iPhone lock screen / notification center, and cancels local tablet notification.
+     */
+    fun dismissOnIPhone(uid: Int): Boolean {
+        val target = _notifications.value.firstOrNull { it.isLiveSession && it.uid == uid } ?: return false
+        if (!target.eventFlags.hasNegativeAction) return false
+
+        onDismissOnIPhone?.invoke(uid)
+        floatingBannerManager.dismissIfMatches(uid)
+        notificationHelper.cancelNotification(uid)
+        _notifications.update { current ->
+            current.map { n ->
+                if (n.isLiveSession && n.uid == uid) n.copy(isLiveSession = false) else n
+            }
+        }
+        logDebugEvent("已同步清除 iPhone 通知 uid=$uid")
+        return true
+    }
+
     fun remove(uid: Int) {
-        // Don't remove from repository list (keep accumulating like DMD2)
-        // But DO cancel the Android system notification to stop vibration/sounds
-        // Always cancel regardless of setting - if notification exists, stop it
+        // Don't remove from repository list (keep accumulating history)
+        // Mark as no longer live on iPhone and cancel local tablet notification/banner
         android.util.Log.d("NotificationRepository", "remove() called for uid=$uid")
         floatingBannerManager.dismissIfMatches(uid)
         notificationHelper.cancelNotification(uid)
+        _notifications.update { current ->
+            current.map { n ->
+                if (n.isLiveSession && n.uid == uid) n.copy(isLiveSession = false) else n
+            }
+        }
     }
 
     fun updateAttributes(
@@ -166,22 +240,34 @@ class NotificationRepository(
 
         var updatedNotification: IPhoneNotification? = null
         _notifications.update { current ->
-            current.map { n ->
-                if (n.uid == uid) {
+            val mapped = current.map { n ->
+                if (n.isLiveSession && n.uid == uid) {
                     val updated = n.copy(
                         appIdentifier = cleanAppId,
                         title = title,
                         subtitle = subtitle,
                         message = message,
-                        date = date
+                        date = date,
+                        isLiveSession = true
                     )
                     updatedNotification = updated
                     updated
                 } else n
             }
+            val liveItem = updatedNotification
+            if (liveItem != null) {
+                val liveKey = dedupKey(liveItem)
+                // Remove stale persisted offline duplicate when iPhone replays PreExisting on reconnect
+                mapped.filter { n ->
+                    (n.isLiveSession && n.uid == uid) || n.isLiveSession || dedupKey(n) != liveKey
+                }
+            } else {
+                mapped
+            }
         }
 
         val updated = updatedNotification ?: return
+        scheduleHistorySave()
 
         // Record call history now that caller name and phone number are populated
         when (updated.categoryId.name) {
@@ -304,10 +390,22 @@ class NotificationRepository(
                 otpCode = "849201",
                 silent = !bannerSoundEnabled,
                 durationMs = bannerDurationSec * 1000L,
+                bannerStyleMode = bannerStyleMode,
                 openTargetAppOnTap = openTargetAppOnTap,
                 autoCopyOtp = false
             )
         )
+    }
+
+    private fun dedupKey(n: IPhoneNotification): String =
+        "${n.appIdentifier}|${n.title}|${n.message}|${n.date}"
+
+    private fun scheduleHistorySave() {
+        historySaveJob?.cancel()
+        historySaveJob = ioScope.launch {
+            delay(500)
+            historyStore.save(_notifications.value)
+        }
     }
 
     private fun showFloatingBannerFor(
@@ -346,6 +444,7 @@ class NotificationRepository(
                 silent = silent,
                 onlyUpdateIfVisible = onlyUpdateIfVisible,
                 durationMs = bannerDurationSec * 1000L,
+                bannerStyleMode = bannerStyleMode,
                 openTargetAppOnTap = openTargetAppOnTap,
                 autoCopyOtp = autoCopyOtp
             )
@@ -355,6 +454,8 @@ class NotificationRepository(
     fun clear() {
         _notifications.update { emptyList() }
         floatingBannerManager.dismissAll()
+        historySaveJob?.cancel()
+        ioScope.launch { historyStore.clear() }
         // Cancel all Android notifications when clearing
         if (showAndroidNotifications) {
             notificationHelper.cancelAllNotifications()

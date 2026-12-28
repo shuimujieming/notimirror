@@ -19,4 +19,10 @@ class AppContainer(app: Application) {
     val bleScanner = BleScanner(bluetoothAdapter)
     val connectionManager = BleConnectionManager(app)
     val ancsClient = AncsClient(connectionManager, repository) // wires BLE event loop on init
+
+    init {
+        repository.onDismissOnIPhone = { uid ->
+            connectionManager.performNotificationAction(uid, isPositive = false)
+        }
+    }
 }

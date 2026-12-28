@@ -40,8 +40,10 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
     val autoReconnect by vm.autoReconnect.collectAsState()
     val showAndroidNotifications by vm.showAndroidNotifications.collectAsState()
     val floatingBannerEnabled by vm.floatingBannerEnabled.collectAsState()
+    val bannerStyleMode by vm.bannerStyleMode.collectAsState()
     val bannerDurationSec by vm.bannerDurationSec.collectAsState()
     val bannerSoundEnabled by vm.bannerSoundEnabled.collectAsState()
+    val syncDismissToIPhone by vm.syncDismissToIPhone.collectAsState()
     val autoCopyOtp by vm.autoCopyOtp.collectAsState()
     val openTargetAppOnTap by vm.openTargetAppOnTap.collectAsState()
     val blockedKeywords by vm.blockedKeywords.collectAsState()
@@ -119,6 +121,31 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
 
             if (hasOverlayPermission && floatingBannerEnabled) {
                 item {
+                    ListItem(
+                        headlineContent = { Text("横幅样式") },
+                        supportingContent = {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(top = 6.dp)
+                            ) {
+                                listOf(
+                                    "landscape_capsule" to "横屏胶囊",
+                                    "card" to "标准卡片",
+                                    "capsule" to "始终胶囊"
+                                ).forEach { (mode, label) ->
+                                    FilterChip(
+                                        selected = bannerStyleMode == mode,
+                                        onClick = { vm.setBannerStyleMode(mode) },
+                                        label = { Text(label) }
+                                    )
+                                }
+                            }
+                        },
+                        leadingContent = { Icon(Icons.Default.Style, contentDescription = null) }
+                    )
+                }
+
+                item {
                     ToggleRow(
                         icon = Icons.AutoMirrored.Filled.VolumeUp,
                         title = "悬浮横幅提示音与震动",
@@ -191,6 +218,16 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
 
             item { HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp)) }
             item { SectionHeader("智能增强") }
+
+            item {
+                ToggleRow(
+                    icon = Icons.Default.DoneAll,
+                    title = "划掉横幅同步清除 iPhone 通知",
+                    subtitle = "手动上滑或左右滑关闭横幅时，自动清除 iPhone 锁屏上对应的通知（超时自动消失不影响）",
+                    checked = syncDismissToIPhone,
+                    onToggle = { vm.setSyncDismissToIPhone(it) }
+                )
+            }
 
             item {
                 ToggleRow(

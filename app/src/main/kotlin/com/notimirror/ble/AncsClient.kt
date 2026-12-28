@@ -60,7 +60,10 @@ class AncsClient(
                     }
                 }
                 ConnectionState.Disconnected,
-                is ConnectionState.Error -> resetProtocolState()
+                is ConnectionState.Error -> {
+                    resetProtocolState()
+                    repository.markSessionDisconnected()
+                }
                 else -> Unit
             }
         }.launchIn(scope)

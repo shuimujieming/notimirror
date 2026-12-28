@@ -55,10 +55,16 @@ class MainViewModel(
     val floatingBannerEnabled: StateFlow<Boolean> = settings.floatingBannerEnabled
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
 
+    val bannerStyleMode: StateFlow<String> = settings.bannerStyleMode
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "landscape_capsule")
+
     val bannerDurationSec: StateFlow<Int> = settings.bannerDurationSec
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 5)
 
     val bannerSoundEnabled: StateFlow<Boolean> = settings.bannerSoundEnabled
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+
+    val syncDismissToIPhone: StateFlow<Boolean> = settings.syncDismissToIPhone
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
 
     val autoCopyOtp: StateFlow<Boolean> = settings.autoCopyOtp
@@ -117,8 +123,11 @@ class MainViewModel(
     fun setAutoReconnect(v: Boolean) = viewModelScope.launch { settings.setAutoReconnect(v) }
     fun setShowAndroidNotifications(v: Boolean) = viewModelScope.launch { settings.setShowAndroidNotifications(v) }
     fun setFloatingBannerEnabled(v: Boolean) = viewModelScope.launch { settings.setFloatingBannerEnabled(v) }
+    fun setBannerStyleMode(mode: String) = viewModelScope.launch { settings.setBannerStyleMode(mode) }
     fun setBannerDurationSec(sec: Int) = viewModelScope.launch { settings.setBannerDurationSec(sec) }
     fun setBannerSoundEnabled(v: Boolean) = viewModelScope.launch { settings.setBannerSoundEnabled(v) }
+    fun setSyncDismissToIPhone(v: Boolean) = viewModelScope.launch { settings.setSyncDismissToIPhone(v) }
+    fun dismissOnIPhone(uid: Int): Boolean = repository.dismissOnIPhone(uid)
     fun setAutoCopyOtp(v: Boolean) = viewModelScope.launch { settings.setAutoCopyOtp(v) }
     fun setOpenTargetAppOnTap(v: Boolean) = viewModelScope.launch { settings.setOpenTargetAppOnTap(v) }
     fun addBlockedKeyword(keyword: String) = viewModelScope.launch { settings.addBlockedKeyword(keyword) }

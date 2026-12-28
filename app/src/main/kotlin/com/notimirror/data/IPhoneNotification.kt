@@ -63,5 +63,6 @@ data class IPhoneNotification(
     val subtitle: String = "",
     val message: String = "",
     val date: String = "",
-    val receivedAt: Instant = Instant.now()
+    val receivedAt: Instant = Instant.now(),
+    val isLiveSession: Boolean = true
 )
