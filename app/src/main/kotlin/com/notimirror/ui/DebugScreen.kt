@@ -34,15 +34,15 @@ fun DebugScreen(vm: MainViewModel, onBack: () -> Unit) {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Debug — ANCS Events") },
+                title = { Text("调试日志 — ANCS") },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
                     }
                 },
                 actions = {
                     IconButton(onClick = { vm.clearDebugEvents() }) {
-                        Icon(Icons.Default.Delete, contentDescription = "Clear log")
+                        Icon(Icons.Default.Delete, contentDescription = "清空日志")
                     }
                 }
             )
@@ -62,8 +62,15 @@ fun DebugScreen(vm: MainViewModel, onBack: () -> Unit) {
                 },
                 modifier = Modifier.fillMaxWidth()
             ) {
+                val stateLabel = when (val s = connectionState) {
+                    is ConnectionState.ServiceDiscovered -> if (s.hasAncs) "已连接（ANCS 已就绪）" else "已连接（未发现 ANCS）"
+                    ConnectionState.Connected -> "已连接，正在发现服务…"
+                    ConnectionState.Connecting -> "正在连接…"
+                    ConnectionState.Disconnected -> "未连接"
+                    is ConnectionState.Error -> "连接异常：${s.message}"
+                }
                 Text(
-                    "State: ${connectionState::class.simpleName}",
+                    "连接状态：$stateLabel",
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                     style = MaterialTheme.typography.labelMedium
                 )
@@ -76,7 +83,7 @@ fun DebugScreen(vm: MainViewModel, onBack: () -> Unit) {
                         .padding(32.dp)
                 ) {
                     Text(
-                        "No events yet. Connect to an iPhone to see raw ANCS events here.",
+                        "暂无日志。连接 iPhone 后将在此显示实时 ANCS 事件。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
                     )

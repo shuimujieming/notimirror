@@ -12,6 +12,7 @@ import com.notimirror.data.AppSettings
 import com.notimirror.data.IPhoneNotification
 import com.notimirror.data.NotificationRepository
 import com.notimirror.di.AppContainer
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -51,6 +52,9 @@ class MainViewModel(
     val showAndroidNotifications: StateFlow<Boolean> = settings.showAndroidNotifications
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
 
+    val floatingBannerEnabled: StateFlow<Boolean> = settings.floatingBannerEnabled
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+
     val verboseDebugLogging: StateFlow<Boolean> = settings.verboseDebugLogging
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
@@ -63,10 +67,13 @@ class MainViewModel(
     private val _isScanning = MutableStateFlow(false)
     val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
 
+    private var scanJob: Job? = null
+
     fun startScan() {
+        scanJob?.cancel()
         _scanResults.update { emptyList() }
         _isScanning.update { true }
-        viewModelScope.launch {
+        scanJob = viewModelScope.launch {
             bleScanner.scanForAllDevices().collect { event ->
                 when (event) {
                     is ScanEvent.DeviceFound -> {
@@ -81,7 +88,11 @@ class MainViewModel(
         }
     }
 
-    fun stopScan() { _isScanning.update { false } }
+    fun stopScan() {
+        scanJob?.cancel()
+        scanJob = null
+        _isScanning.update { false }
+    }
 
     fun clearNotifications() = repository.clear()
     fun clearDebugEvents() = repository.clearDebugEvents()
@@ -90,6 +101,8 @@ class MainViewModel(
     fun setKeepScreenAwake(v: Boolean) = viewModelScope.launch { settings.setKeepScreenAwake(v) }
     fun setAutoReconnect(v: Boolean) = viewModelScope.launch { settings.setAutoReconnect(v) }
     fun setShowAndroidNotifications(v: Boolean) = viewModelScope.launch { settings.setShowAndroidNotifications(v) }
+    fun setFloatingBannerEnabled(v: Boolean) = viewModelScope.launch { settings.setFloatingBannerEnabled(v) }
+    fun testFloatingBanner() = repository.showTestFloatingBanner()
     fun setVerboseDebugLogging(v: Boolean) = viewModelScope.launch { settings.setVerboseDebugLogging(v) }
     fun toggleFilteredApp(bundleId: String) = viewModelScope.launch { settings.toggleFilteredApp(bundleId) }
     fun setLastDeviceAddress(address: String) = viewModelScope.launch { settings.setLastDeviceAddress(address) }

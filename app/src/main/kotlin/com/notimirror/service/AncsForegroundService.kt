@@ -5,12 +5,16 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.os.IBinder
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import com.notimirror.MainActivity
 import com.notimirror.NotiMirrorApp
 import com.notimirror.R
@@ -53,13 +57,48 @@ class AncsForegroundService : Service() {
     private var targetAddress: String? = null
     private var reconnectEnabled = true
     private var reconnectJob: Job? = null
+    private var reconnectAttempt = 0
+    private val backoffDelaysMs = longArrayOf(3_000L, 5_000L, 10_000L, 15_000L)
+
+    private val bluetoothStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action != BluetoothAdapter.ACTION_STATE_CHANGED) return
+            when (intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)) {
+                BluetoothAdapter.STATE_OFF, BluetoothAdapter.STATE_TURNING_OFF -> {
+                    Log.d(TAG, "Bluetooth turned off — pausing reconnect")
+                    cancelPendingReconnect()
+                    app.container.repository.stopActiveCallAlert()
+                    connectionManager.disconnect()
+                    updateNotification("蓝牙已关闭")
+                }
+                BluetoothAdapter.STATE_ON -> {
+                    Log.d(TAG, "Bluetooth turned on — attempting reconnect")
+                    reconnectAttempt = 0
+                    val address = targetAddress
+                    if (reconnectEnabled && address != null) {
+                        cancelPendingReconnect()
+                        reconnectJob = scope.launch {
+                            delay(1_000)
+                            reconnectToAddress(address)
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
         // Touch ancsClient to ensure its init {} block runs before BLE events arrive
         app.container.ancsClient
         createNotificationChannel()
-        startForeground(NOTIFICATION_ID, buildNotification("Waiting for iPhone…"))
+        startForeground(NOTIFICATION_ID, buildNotification("等待连接 iPhone…"))
+        ContextCompat.registerReceiver(
+            this,
+            bluetoothStateReceiver,
+            IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED),
+            ContextCompat.RECEIVER_EXPORTED
+        )
         observeConnectionState()
 
         // Load last connected device from settings
@@ -95,7 +134,9 @@ class AncsForegroundService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        runCatching { unregisterReceiver(bluetoothStateReceiver) }
         cancelPendingReconnect()
+        app.container.repository.stopActiveCallAlert()
         scope.cancel()
         connectionManager.disconnect()
         super.onDestroy()
@@ -105,6 +146,11 @@ class AncsForegroundService : Service() {
         scope.launch {
             @Suppress("MissingPermission")
             val adapter = (getSystemService(BLUETOOTH_SERVICE) as BluetoothManager).adapter
+            if (adapter == null || !adapter.isEnabled) {
+                Log.d(TAG, "Bluetooth adapter disabled, deferring reconnect")
+                updateNotification("Bluetooth off")
+                return@launch
+            }
             val device = adapter.getRemoteDevice(address)
             connectionManager.connect(device)
         }
@@ -117,7 +163,7 @@ class AncsForegroundService : Service() {
     private fun scanAndConnect() {
         scope.launch {
             cancelPendingReconnect()
-            updateNotification("Scanning for iPhone…")
+            updateNotification("正在搜索 iPhone…")
             val event = bleScanner.scanForAncsDevices()
                 .filterIsInstance<ScanEvent.DeviceFound>()
                 .first()
@@ -126,7 +172,7 @@ class AncsForegroundService : Service() {
             targetAddress = device.address
             settings.setLastDeviceAddress(device.address)
             Log.d(TAG, "Found ANCS device: ${device.address}")
-            updateNotification("Connecting to ${device.name ?: device.address}…")
+            updateNotification("正在连接 ${device.name ?: device.address}…")
             connectionManager.connect(device)
         }
     }
@@ -135,23 +181,26 @@ class AncsForegroundService : Service() {
         connectionManager.connectionState.onEach { state ->
             when (state) {
                 is ConnectionState.ServiceDiscovered -> {
+                    reconnectAttempt = 0
                     cancelPendingReconnect()
-                    updateNotification(if (state.hasAncs) "iPhone connected" else "Connected (no ANCS)")
+                    updateNotification(if (state.hasAncs) "iPhone 已连接" else "已连接（未检测到 ANCS）")
                 }
                 ConnectionState.Disconnected -> {
-                    updateNotification("Disconnected")
+                    app.container.repository.stopActiveCallAlert()
+                    updateNotification("连接已断开")
                     maybeReconnect()
                 }
                 ConnectionState.Connecting -> {
                     cancelPendingReconnect()
-                    updateNotification("Connecting…")
+                    updateNotification("正在连接 iPhone…")
                 }
                 ConnectionState.Connected -> {
                     cancelPendingReconnect()
-                    updateNotification("Discovering services…")
+                    updateNotification("正在发现通知服务…")
                 }
                 is ConnectionState.Error -> {
-                    updateNotification("Error: ${state.message}")
+                    app.container.repository.stopActiveCallAlert()
+                    updateNotification("连接异常：${state.message}")
                     maybeReconnect()
                 }
             }
@@ -163,11 +212,19 @@ class AncsForegroundService : Service() {
         val address = targetAddress ?: return
         if (reconnectJob?.isActive == true) return
 
+        val adapter = (getSystemService(BLUETOOTH_SERVICE) as BluetoothManager).adapter
+        if (adapter == null || !adapter.isEnabled) {
+            updateNotification("Bluetooth off")
+            return
+        }
+
         reconnectJob = scope.launch {
             val autoReconnect = settings.autoReconnect.first()
             if (!autoReconnect) return@launch
-            Log.d(TAG, "Auto-reconnecting in 5s…")
-            delay(5_000)
+            val delayMs = backoffDelaysMs[reconnectAttempt.coerceAtMost(backoffDelaysMs.lastIndex)]
+            reconnectAttempt++
+            Log.d(TAG, "Auto-reconnecting in ${delayMs / 1000}s (attempt $reconnectAttempt)…")
+            delay(delayMs)
             reconnectToAddress(address)
         }
     }
@@ -180,10 +237,10 @@ class AncsForegroundService : Service() {
     private fun createNotificationChannel() {
         val channel = NotificationChannel(
             CHANNEL_ID,
-            "ANCS Background Service",
+            "ANCS 后台连接服务",
             NotificationManager.IMPORTANCE_LOW
         ).apply {
-            description = "Keeps the Bluetooth connection to your iPhone alive"
+            description = "保持与 iPhone 的低功耗蓝牙连接"
         }
         getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
     }

@@ -128,6 +128,11 @@ class DataSourceParser {
             }
         }
 
+        // Wait for more BLE packets if the current packet ended right on an attribute boundary
+        if (!expectedAttrs.all { it in foundAttrs }) {
+            return null
+        }
+
         // Successful parse — clear buffer for next response
         buffer.clear()
 
@@ -191,6 +196,10 @@ class DataSourceParser {
 
             attrs[attrId] = value
             pos += length
+        }
+
+        if (AppAttributeId.DISPLAY_NAME !in attrs) {
+            return null
         }
 
         buffer.clear()

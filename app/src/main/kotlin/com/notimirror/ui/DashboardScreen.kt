@@ -1,9 +1,11 @@
 package com.notimirror.ui
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Article
 import androidx.compose.material.icons.filled.*
@@ -11,6 +13,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -75,10 +79,10 @@ fun DashboardScreen(
                 actions = {
                     ConnectionBadge(connectionState, onNavigatePairing)
                     IconButton(onClick = onNavigateDebug) {
-                        Icon(Icons.Default.BugReport, contentDescription = "Debug")
+                        Icon(Icons.Default.BugReport, contentDescription = "调试日志")
                     }
                     IconButton(onClick = onNavigateSettings) {
-                        Icon(Icons.Default.Settings, contentDescription = "Settings")
+                        Icon(Icons.Default.Settings, contentDescription = "设置")
                     }
                 }
             )
@@ -101,12 +105,12 @@ fun DashboardScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            "${visibleNotifications.size} notification${if (visibleNotifications.size == 1) "" else "s"}",
+                            "共 ${visibleNotifications.size} 条通知",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
                         )
                         TextButton(onClick = { vm.clearNotifications() }) {
-                            Text("Clear all")
+                            Text("清空全部")
                         }
                     }
                     LazyColumn(
@@ -127,11 +131,11 @@ fun DashboardScreen(
 private fun ConnectionBadge(state: ConnectionState, onClick: () -> Unit) {
     val (icon, tint, label) = when (state) {
         is ConnectionState.ServiceDiscovered ->
-            Triple(Icons.Default.BluetoothConnected, MaterialTheme.colorScheme.primary, "Connected")
+            Triple(Icons.Default.BluetoothConnected, MaterialTheme.colorScheme.primary, "已连接")
         ConnectionState.Connecting, ConnectionState.Connected ->
-            Triple(Icons.Default.Bluetooth, MaterialTheme.colorScheme.secondary, "Connecting")
+            Triple(Icons.Default.Bluetooth, MaterialTheme.colorScheme.secondary, "连接中")
         else ->
-            Triple(Icons.Default.BluetoothDisabled, MaterialTheme.colorScheme.error, "Disconnected")
+            Triple(Icons.Default.BluetoothDisabled, MaterialTheme.colorScheme.error, "未连接")
     }
     IconButton(onClick = onClick) {
         Icon(icon, contentDescription = label, tint = tint)
@@ -154,7 +158,7 @@ private fun EmptyState(connectionState: ConnectionState, onNavigatePairing: () -
         )
         Spacer(Modifier.height(16.dp))
         Text(
-            if (isConnected) "No notifications yet" else "Not connected to iPhone",
+            if (isConnected) "暂无新通知" else "尚未连接到 iPhone",
             style = MaterialTheme.typography.titleMedium,
             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
         )
@@ -163,7 +167,7 @@ private fun EmptyState(connectionState: ConnectionState, onNavigatePairing: () -
             Button(onClick = onNavigatePairing) {
                 Icon(Icons.Default.Bluetooth, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
-                Text("Connect to iPhone")
+                Text("连接 iPhone")
             }
         }
     }
@@ -175,9 +179,19 @@ private fun NotificationCard(
     showBody: Boolean,
     repository: com.notimirror.data.NotificationRepository
 ) {
-    // Memoize app name formatting to avoid repeated lookups
-    val appName = remember(notif.appIdentifier) {
+    val appDisplayNames by repository.appDisplayNames.collectAsState()
+    val iconVersion by repository.appIconCache.iconVersion.collectAsState()
+    // Recompute immediately when iOS returns the real app display name via GetAppAttributes
+    val appName = remember(notif.appIdentifier, appDisplayNames) {
         AppNameFormatter.format(notif.appIdentifier, repository)
+    }
+    val appIconBitmap = remember(notif.appIdentifier, iconVersion) {
+        repository.appIconCache.getCachedIcon(notif.appIdentifier)
+    }
+    LaunchedEffect(notif.appIdentifier) {
+        if (notif.appIdentifier.isNotBlank() && appIconBitmap == null) {
+            repository.appIconCache.fetchIconIfNeeded(notif.appIdentifier)
+        }
     }
 
     Card(
@@ -189,7 +203,17 @@ private fun NotificationCard(
             modifier = Modifier.padding(12.dp),
             verticalAlignment = Alignment.Top
         ) {
-            CategoryIcon(notif.categoryId)
+            if (appIconBitmap != null) {
+                Image(
+                    bitmap = appIconBitmap.asImageBitmap(),
+                    contentDescription = appName,
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                )
+            } else {
+                CategoryIcon(notif.categoryId)
+            }
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Row(
@@ -245,7 +269,7 @@ private fun NotificationCard(
                 }
                 if (notif.eventFlags.isImportant) {
                     Spacer(Modifier.height(4.dp))
-                    Badge { Text("Important") }
+                    Badge { Text("重要") }
                 }
             }
         }

@@ -8,9 +8,12 @@ import android.bluetooth.BluetoothGattCharacteristic
 import android.bluetooth.BluetoothGattDescriptor
 import android.bluetooth.BluetoothProfile
 import android.content.Context
+import android.os.Build
 import android.util.Log
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -20,9 +23,14 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 
 private const val TAG = "BleConnectionManager"
+private const val REQUESTED_MTU = 517
+private const val DESCRIPTOR_WRITE_TIMEOUT_MS = 5_000L
+private const val MTU_DISCOVERY_FALLBACK_MS = 1_500L
+private const val CONNECT_TIMEOUT_MS = 35_000L
 
 sealed class ConnectionState {
     object Disconnected : ConnectionState()
@@ -41,49 +49,101 @@ sealed class GattEvent {
 class BleConnectionManager(private val context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    private val gattLock = Any()
+    private val writeLock = Any()
+
+    @Volatile
     private var gatt: BluetoothGatt? = null
     private var connectedDevice: BluetoothDevice? = null
+    private var discoveryStarted = false
+    private var mtuFallbackJob: Job? = null
+    private var connectTimeoutJob: Job? = null
 
     private val _connectionState = MutableStateFlow<ConnectionState>(ConnectionState.Disconnected)
     val connectionState: StateFlow<ConnectionState> = _connectionState.asStateFlow()
 
-    private val _gattEvents = MutableSharedFlow<GattEvent>(replay = 0, extraBufferCapacity = 64)
+    private val _gattEvents = MutableSharedFlow<GattEvent>(replay = 0, extraBufferCapacity = 128)
     val gattEvents: SharedFlow<GattEvent> = _gattEvents.asSharedFlow()
 
     // Pending write queue — Android BLE allows only one in-flight write at a time
     private val writeQueue = ArrayDeque<Pair<UUID, ByteArray>>()
     private var writeInFlight = false
+    private var pendingDescriptorWrite: CompletableDeferred<Int>? = null
 
-    // Deduplicate BLE callbacks - Android delivers duplicates across threads
-    // Map of UUID -> (packet hash, timestamp)
-    private val recentPackets = mutableMapOf<UUID, String>()
-    private var lastCleanupTime = 0L
+    private fun isActiveGatt(candidate: BluetoothGatt): Boolean = synchronized(gattLock) {
+        candidate === this.gatt
+    }
+
+    private fun triggerServiceDiscovery(activeGatt: BluetoothGatt) {
+        val shouldDiscover = synchronized(gattLock) {
+            if (activeGatt !== this.gatt || discoveryStarted) {
+                false
+            } else {
+                discoveryStarted = true
+                mtuFallbackJob?.cancel()
+                mtuFallbackJob = null
+                true
+            }
+        }
+        if (shouldDiscover) {
+            Log.d(TAG, "Discovering GATT services…")
+            activeGatt.discoverServices()
+        }
+    }
 
     private val gattCallback = object : BluetoothGattCallback() {
 
         override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
+            if (!isActiveGatt(gatt)) {
+                Log.d(TAG, "Ignoring onConnectionStateChange from stale GATT (status=$status, newState=$newState)")
+                gatt.close()
+                return
+            }
+
             when {
                 newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS -> {
-                    Log.d(TAG, "Connected to GATT, discovering services…")
+                    Log.d(TAG, "Connected to GATT, negotiating MTU before service discovery…")
+                    synchronized(gattLock) {
+                        connectTimeoutJob?.cancel()
+                        connectTimeoutJob = null
+                        discoveryStarted = false
+                    }
                     _connectionState.value = ConnectionState.Connected
-                    gatt.discoverServices()
+                    val mtuRequested = gatt.requestMtu(REQUESTED_MTU)
+                    if (!mtuRequested) {
+                        Log.d(TAG, "requestMtu returned false, discovering services directly")
+                        triggerServiceDiscovery(gatt)
+                    } else {
+                        synchronized(gattLock) {
+                            mtuFallbackJob?.cancel()
+                            mtuFallbackJob = scope.launch {
+                                delay(MTU_DISCOVERY_FALLBACK_MS)
+                                triggerServiceDiscovery(gatt)
+                            }
+                        }
+                    }
                 }
                 newState == BluetoothProfile.STATE_DISCONNECTED -> {
                     Log.d(TAG, "Disconnected from GATT (status=$status)")
+                    closeActiveGattLocked(gatt)
                     _connectionState.value = ConnectionState.Disconnected
-                    gatt.close()
-                    this@BleConnectionManager.gatt = null
                 }
                 else -> {
                     Log.w(TAG, "GATT status=$status newState=$newState")
+                    closeActiveGattLocked(gatt)
                     _connectionState.value = ConnectionState.Error("GATT error status=$status")
-                    gatt.close()
-                    this@BleConnectionManager.gatt = null
                 }
             }
         }
 
+        override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
+            if (!isActiveGatt(gatt)) return
+            Log.d(TAG, "MTU changed: mtu=$mtu status=$status")
+            triggerServiceDiscovery(gatt)
+        }
+
         override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
+            if (!isActiveGatt(gatt)) return
             if (status != BluetoothGatt.GATT_SUCCESS) {
                 _connectionState.value = ConnectionState.Error("Service discovery failed status=$status")
                 return
@@ -98,37 +158,11 @@ class BleConnectionManager(private val context: Context) {
             characteristic: BluetoothGattCharacteristic,
             value: ByteArray
         ) {
+            if (!isActiveGatt(gatt)) return
             // CRITICAL: Copy byte array IMMEDIATELY - Android BLE reuses buffers
             val dataCopy = value.copyOf()
-
-            // Deduplicate synchronously - Android delivers same packet to multiple threads
-            synchronized(recentPackets) {
-                // Periodically clean up before recording this packet. If cleanup happens
-                // after recording, the first packet in a cleanup window deletes its own
-                // fingerprint and an immediate duplicate can slip through.
-                val now = System.currentTimeMillis()
-                if (now - lastCleanupTime > 500) {
-                    recentPackets.clear()
-                    lastCleanupTime = now
-                }
-
-                val packetHash = dataCopy.joinToString("") { "%02X".format(it) }
-                val uuid = characteristic.uuid
-
-                // Check if we've seen this exact packet for this characteristic
-                if (recentPackets[uuid] == packetHash) {
-                    Log.d(TAG, "Skipping duplicate packet for $uuid")
-                    return
-                }
-
-                // Track this packet
-                recentPackets[uuid] = packetHash
-            }
-
             Log.d(TAG, "Characteristic changed: ${characteristic.uuid}, ${dataCopy.size} bytes")
-            scope.launch {
-                _gattEvents.emit(GattEvent.CharacteristicChanged(characteristic.uuid, dataCopy))
-            }
+            _gattEvents.tryEmit(GattEvent.CharacteristicChanged(characteristic.uuid, dataCopy))
         }
 
         @Deprecated("Used on older API levels")
@@ -136,33 +170,13 @@ class BleConnectionManager(private val context: Context) {
             gatt: BluetoothGatt,
             characteristic: BluetoothGattCharacteristic
         ) {
+            if (Build.VERSION.SDK_INT >= 33) return
+            if (!isActiveGatt(gatt)) return
             @Suppress("DEPRECATION")
             val value = characteristic.value ?: return
-            // CRITICAL: Copy byte array IMMEDIATELY - Android BLE reuses buffers
             val dataCopy = value.copyOf()
-
-            // Deduplicate synchronously
-            synchronized(recentPackets) {
-                val now = System.currentTimeMillis()
-                if (now - lastCleanupTime > 500) {
-                    recentPackets.clear()
-                    lastCleanupTime = now
-                }
-
-                val packetHash = dataCopy.joinToString("") { "%02X".format(it) }
-                val uuid = characteristic.uuid
-
-                if (recentPackets[uuid] == packetHash) {
-                    Log.d(TAG, "Skipping duplicate packet for $uuid")
-                    return
-                }
-
-                recentPackets[uuid] = packetHash
-            }
-
-            scope.launch {
-                _gattEvents.emit(GattEvent.CharacteristicChanged(characteristic.uuid, dataCopy))
-            }
+            Log.d(TAG, "Characteristic changed (legacy): ${characteristic.uuid}, ${dataCopy.size} bytes")
+            _gattEvents.tryEmit(GattEvent.CharacteristicChanged(characteristic.uuid, dataCopy))
         }
 
         override fun onCharacteristicWrite(
@@ -170,11 +184,12 @@ class BleConnectionManager(private val context: Context) {
             characteristic: BluetoothGattCharacteristic,
             status: Int
         ) {
-            scope.launch {
-                _gattEvents.emit(GattEvent.WriteResult(characteristic.uuid, status))
+            if (!isActiveGatt(gatt)) return
+            _gattEvents.tryEmit(GattEvent.WriteResult(characteristic.uuid, status))
+            synchronized(writeLock) {
                 writeInFlight = false
-                drainWriteQueue()
             }
+            drainWriteQueue()
         }
 
         override fun onDescriptorWrite(
@@ -182,25 +197,106 @@ class BleConnectionManager(private val context: Context) {
             descriptor: BluetoothGattDescriptor,
             status: Int
         ) {
-            Log.d(TAG, "Descriptor write ${descriptor.uuid} status=$status")
+            if (!isActiveGatt(gatt)) return
+            Log.d(TAG, "Descriptor write ${descriptor.uuid} (char=${descriptor.characteristic?.uuid}) status=$status")
+            val deferred = synchronized(gattLock) {
+                val current = pendingDescriptorWrite
+                pendingDescriptorWrite = null
+                current
+            }
+            deferred?.complete(status)
         }
     }
 
+    private fun closeActiveGattLocked(expectedGatt: BluetoothGatt? = null) {
+        val toClose: BluetoothGatt?
+        val pendingDesc: CompletableDeferred<Int>?
+        synchronized(gattLock) {
+            if (expectedGatt != null && this.gatt !== expectedGatt) {
+                expectedGatt.close()
+                return
+            }
+            connectTimeoutJob?.cancel()
+            connectTimeoutJob = null
+            mtuFallbackJob?.cancel()
+            mtuFallbackJob = null
+            discoveryStarted = false
+            pendingDesc = pendingDescriptorWrite
+            pendingDescriptorWrite = null
+            toClose = this.gatt
+            this.gatt = null
+        }
+        synchronized(writeLock) {
+            writeQueue.clear()
+            writeInFlight = false
+        }
+        pendingDesc?.complete(BluetoothGatt.GATT_FAILURE)
+        toClose?.close()
+    }
+
     fun connect(device: BluetoothDevice) {
-        connectedDevice = device
-        Log.d(TAG, "Connecting to ${device.address}")
-        _connectionState.value = ConnectionState.Connecting
-        gatt = device.connectGatt(context, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
+        synchronized(gattLock) {
+            val currentState = _connectionState.value
+            val sameDevice = connectedDevice?.address == device.address
+            if (this.gatt != null && sameDevice &&
+                currentState !is ConnectionState.Disconnected &&
+                currentState !is ConnectionState.Error
+            ) {
+                Log.d(TAG, "Already connecting/connected to ${device.address} (state=$currentState), skipping duplicate connect")
+                return
+            }
+
+            val oldGatt = this.gatt
+            if (oldGatt != null) {
+                Log.d(TAG, "Closing previous GATT instance before connecting to ${device.address}")
+                connectTimeoutJob?.cancel()
+                connectTimeoutJob = null
+                mtuFallbackJob?.cancel()
+                mtuFallbackJob = null
+                discoveryStarted = false
+                pendingDescriptorWrite?.complete(BluetoothGatt.GATT_FAILURE)
+                pendingDescriptorWrite = null
+                this.gatt = null
+                oldGatt.disconnect()
+                oldGatt.close()
+            }
+            synchronized(writeLock) {
+                writeQueue.clear()
+                writeInFlight = false
+            }
+
+            connectedDevice = device
+            Log.d(TAG, "Connecting to ${device.address}")
+            _connectionState.value = ConnectionState.Connecting
+            val newGatt = device.connectGatt(context, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
+            this.gatt = newGatt
+            connectTimeoutJob?.cancel()
+            connectTimeoutJob = scope.launch {
+                delay(CONNECT_TIMEOUT_MS)
+                val timedOut = synchronized(gattLock) {
+                    this@BleConnectionManager.gatt === newGatt &&
+                        _connectionState.value is ConnectionState.Connecting
+                }
+                if (timedOut) {
+                    Log.w(TAG, "GATT connect timed out after ${CONNECT_TIMEOUT_MS / 1000}s — closing and resetting")
+                    closeActiveGattLocked(newGatt)
+                    _connectionState.value = ConnectionState.Disconnected
+                }
+            }
+        }
     }
 
     fun disconnect() {
-        gatt?.disconnect()
+        val currentGatt = synchronized(gattLock) { this.gatt }
+        currentGatt?.disconnect()
+        closeActiveGattLocked()
+        _connectionState.value = ConnectionState.Disconnected
     }
 
     fun reconnect() {
         val device = connectedDevice ?: return
-        gatt?.close()
-        gatt = null
+        closeActiveGattLocked()
+        _connectionState.value = ConnectionState.Disconnected
         scope.launch {
             delay(1500)
             connect(device)
@@ -208,29 +304,60 @@ class BleConnectionManager(private val context: Context) {
     }
 
     /**
-     * Enables notifications on a characteristic by writing 0x0100 to its CCCD descriptor.
-     * ANCS Notification Source and Data Source both require this before events are delivered.
+     * Enables notifications on a characteristic by writing 0x0100 to its CCCD descriptor,
+     * suspending until Android invokes onDescriptorWrite so sequential subscriptions never collide.
      */
-    fun enableNotifications(characteristicUuid: UUID): Boolean {
-        val service = gatt?.getService(AncsUuids.SERVICE) ?: return false
-        val characteristic = service.getCharacteristic(characteristicUuid) ?: return false
+    suspend fun enableNotifications(characteristicUuid: UUID): Boolean {
+        val deferred = CompletableDeferred<Int>()
+        val started = synchronized(gattLock) {
+            val activeGatt = this.gatt ?: return false
+            val service = activeGatt.getService(AncsUuids.SERVICE) ?: return false
+            val characteristic = service.getCharacteristic(characteristicUuid) ?: return false
 
-        gatt?.setCharacteristicNotification(characteristic, true)
+            activeGatt.setCharacteristicNotification(characteristic, true)
 
-        val descriptor = characteristic.getDescriptor(AncsUuids.CLIENT_CHARACTERISTIC_CONFIG)
-            ?: return false
+            val descriptor = characteristic.getDescriptor(AncsUuids.CLIENT_CHARACTERISTIC_CONFIG)
+                ?: return false
 
-        return if (android.os.Build.VERSION.SDK_INT >= 33) {
-            gatt?.writeDescriptor(
-                descriptor,
-                BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-            ) == BluetoothGatt.GATT_SUCCESS
-        } else {
-            @Suppress("DEPRECATION")
-            descriptor.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-            @Suppress("DEPRECATION")
-            gatt?.writeDescriptor(descriptor) ?: false
+            pendingDescriptorWrite?.complete(BluetoothGatt.GATT_FAILURE)
+            pendingDescriptorWrite = deferred
+
+            val ok = if (Build.VERSION.SDK_INT >= 33) {
+                activeGatt.writeDescriptor(
+                    descriptor,
+                    BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+                ) == BluetoothGatt.GATT_SUCCESS
+            } else {
+                @Suppress("DEPRECATION")
+                descriptor.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+                @Suppress("DEPRECATION")
+                activeGatt.writeDescriptor(descriptor)
+            }
+
+            if (!ok) {
+                pendingDescriptorWrite = null
+            }
+            ok
         }
+
+        if (!started) {
+            Log.w(TAG, "Failed to initiate writeDescriptor for $characteristicUuid")
+            return false
+        }
+
+        val status = withTimeoutOrNull(DESCRIPTOR_WRITE_TIMEOUT_MS) {
+            deferred.await()
+        }
+        synchronized(gattLock) {
+            if (pendingDescriptorWrite === deferred) {
+                pendingDescriptorWrite = null
+            }
+        }
+        if (status == null) {
+            Log.w(TAG, "Timed out waiting for onDescriptorWrite for $characteristicUuid")
+            return false
+        }
+        return status == BluetoothGatt.GATT_SUCCESS
     }
 
     /**
@@ -238,32 +365,50 @@ class BleConnectionManager(private val context: Context) {
      * Android BLE only allows one in-flight GATT write; this queue serialises them.
      */
     fun writeControlPoint(data: ByteArray) {
-        writeQueue.addLast(Pair(AncsUuids.CONTROL_POINT, data))
+        synchronized(writeLock) {
+            writeQueue.addLast(Pair(AncsUuids.CONTROL_POINT, data))
+        }
         drainWriteQueue()
     }
 
     private fun drainWriteQueue() {
-        if (writeInFlight || writeQueue.isEmpty()) return
-        val (uuid, data) = writeQueue.removeFirst()
-        performWrite(uuid, data)
+        val next = synchronized(writeLock) {
+            if (writeInFlight || writeQueue.isEmpty()) return
+            writeInFlight = true
+            writeQueue.removeFirst()
+        }
+        performWrite(next.first, next.second)
     }
 
     private fun performWrite(uuid: UUID, data: ByteArray) {
-        val service = gatt?.getService(AncsUuids.SERVICE) ?: return
-        val characteristic = service.getCharacteristic(uuid) ?: return
-        writeInFlight = true
+        val activeGatt = synchronized(gattLock) { this.gatt }
+        val service = activeGatt?.getService(AncsUuids.SERVICE)
+        val characteristic = service?.getCharacteristic(uuid)
+        if (activeGatt == null || characteristic == null) {
+            synchronized(writeLock) { writeInFlight = false }
+            _gattEvents.tryEmit(GattEvent.WriteResult(uuid, BluetoothGatt.GATT_FAILURE))
+            drainWriteQueue()
+            return
+        }
 
-        if (android.os.Build.VERSION.SDK_INT >= 33) {
-            gatt?.writeCharacteristic(
+        val initiated = if (Build.VERSION.SDK_INT >= 33) {
+            activeGatt.writeCharacteristic(
                 characteristic,
                 data,
                 BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
-            )
+            ) == BluetoothGatt.GATT_SUCCESS
         } else {
             @Suppress("DEPRECATION")
             characteristic.value = data
             @Suppress("DEPRECATION")
-            gatt?.writeCharacteristic(characteristic)
+            activeGatt.writeCharacteristic(characteristic)
+        }
+
+        if (!initiated) {
+            Log.w(TAG, "writeCharacteristic failed immediately for $uuid")
+            synchronized(writeLock) { writeInFlight = false }
+            _gattEvents.tryEmit(GattEvent.WriteResult(uuid, BluetoothGatt.GATT_FAILURE))
+            drainWriteQueue()
         }
     }
 

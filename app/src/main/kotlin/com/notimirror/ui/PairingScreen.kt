@@ -38,10 +38,10 @@ fun PairingScreen(vm: MainViewModel, onBack: () -> Unit) {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Connect to iPhone") },
+                title = { Text("连接 iPhone") },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
                     }
                 }
             )
@@ -66,15 +66,15 @@ fun PairingScreen(vm: MainViewModel, onBack: () -> Unit) {
                     horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("Nearby Devices", style = MaterialTheme.typography.titleSmall)
+                    Text("附近蓝牙设备", style = MaterialTheme.typography.titleSmall)
                     if (isScanning) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                             Spacer(Modifier.width(8.dp))
-                            Text("Scanning…", style = MaterialTheme.typography.labelSmall)
+                            Text("扫描中…", style = MaterialTheme.typography.labelSmall)
                         }
                     } else {
-                        TextButton(onClick = { vm.startScan() }) { Text("Scan again") }
+                        TextButton(onClick = { vm.startScan() }) { Text("重新扫描") }
                     }
                 }
             }
@@ -82,7 +82,7 @@ fun PairingScreen(vm: MainViewModel, onBack: () -> Unit) {
             if (scanResults.isEmpty() && !isScanning) {
                 item {
                     Text(
-                        "No devices found. Make sure your iPhone is nearby and Bluetooth is on.",
+                        "暂未发现设备，请确保 iPhone 在附近并已开启蓝牙。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
                         modifier = Modifier.padding(vertical = 8.dp)
@@ -106,7 +106,7 @@ fun PairingScreen(vm: MainViewModel, onBack: () -> Unit) {
                 ) {
                     Icon(Icons.Default.BluetoothDisabled, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
-                    Text("Disconnect")
+                    Text("断开连接")
                 }
             }
         }
@@ -131,7 +131,7 @@ private fun DeviceRow(result: ScanResult, onConnect: (String) -> Unit) {
             Spacer(Modifier.width(16.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    result.device.name ?: "Unknown",
+                    result.device.name ?: "未知设备",
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -166,7 +166,7 @@ private fun OnboardingCard(onDismiss: () -> Unit) {
                     tint = MaterialTheme.colorScheme.onPrimaryContainer)
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    "Setup Instructions",
+                    "连接指引",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onPrimaryContainer
@@ -174,11 +174,11 @@ private fun OnboardingCard(onDismiss: () -> Unit) {
             }
             Spacer(Modifier.height(8.dp))
             val steps = listOf(
-                "On your iPhone: Settings → Bluetooth → pair with this Android device.",
-                "After pairing succeeds, open your iPhone's Bluetooth settings again.",
-                "Tap the (i) next to this Android device and enable Share System Notifications.",
-                "Come back here and tap your iPhone in the device list below.",
-                "NotiMirror will start mirroring your iPhone notifications."
+                "在平板「设置 → 蓝牙」中主动配对你的 iPhone（配对后建议关闭「互联网访问」以免触发热点走流量）。",
+                "配对成功后，打开 iPhone「设置 → 蓝牙」，点开平板右侧的 (i) 图标。",
+                "开启「共享系统通知」开关。",
+                "回到此页面，在下方设备列表中点击你的 iPhone。",
+                "连接成功后即可实时同步 iPhone 通知到平板。"
             )
             steps.forEachIndexed { i, step ->
                 Row(modifier = Modifier.padding(vertical = 2.dp)) {
@@ -197,7 +197,7 @@ private fun OnboardingCard(onDismiss: () -> Unit) {
             }
             Spacer(Modifier.height(8.dp))
             TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.End)) {
-                Text("Got it")
+                Text("知道了")
             }
         }
     }

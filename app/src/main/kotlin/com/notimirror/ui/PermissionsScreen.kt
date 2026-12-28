@@ -30,20 +30,20 @@ fun PermissionsScreen(permissionsState: MultiplePermissionsState) {
         )
         Spacer(Modifier.height(24.dp))
         Text(
-            "Permissions Required",
+            "需要授予权限",
             style = MaterialTheme.typography.headlineSmall,
             textAlign = TextAlign.Center
         )
         Spacer(Modifier.height(16.dp))
         Text(
-            "NotiMirror needs Bluetooth and location permissions to discover and connect to your iPhone over BLE.",
+            "NotiMirror 需要蓝牙、定位和通知权限，用于通过低功耗蓝牙连接你的 iPhone 并同步消息提醒。",
             style = MaterialTheme.typography.bodyMedium,
             textAlign = TextAlign.Center,
             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
         )
         Spacer(Modifier.height(8.dp))
         Text(
-            "Location permission is required on Android for BLE scanning even though NotiMirror never uses your location.",
+            "安卓系统扫描低功耗蓝牙需要定位权限，本应用不会采集或上传你的位置信息。",
             style = MaterialTheme.typography.bodySmall,
             textAlign = TextAlign.Center,
             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
@@ -52,7 +52,13 @@ fun PermissionsScreen(permissionsState: MultiplePermissionsState) {
 
         val revokedPermissions = permissionsState.revokedPermissions
         revokedPermissions.forEach { perm ->
-            val name = perm.permission.substringAfterLast(".")
+            val name = when (perm.permission.substringAfterLast(".")) {
+                "BLUETOOTH_SCAN" -> "蓝牙扫描（附近的设备）"
+                "BLUETOOTH_CONNECT" -> "蓝牙连接"
+                "ACCESS_FINE_LOCATION" -> "位置信息（BLE 扫描必需）"
+                "POST_NOTIFICATIONS" -> "发送通知"
+                else -> perm.permission.substringAfterLast(".")
+            }
             Text(
                 "• $name",
                 style = MaterialTheme.typography.bodySmall,
@@ -65,7 +71,7 @@ fun PermissionsScreen(permissionsState: MultiplePermissionsState) {
             onClick = { permissionsState.launchMultiplePermissionRequest() },
             modifier = Modifier.fillMaxWidth()
         ) {
-            Text("Grant Permissions")
+            Text("授予权限")
         }
     }
 }

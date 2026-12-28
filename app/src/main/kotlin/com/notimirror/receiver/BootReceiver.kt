@@ -16,30 +16,40 @@ import kotlinx.coroutines.launch
 class BootReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != Intent.ACTION_BOOT_COMPLETED &&
-            intent.action != Intent.ACTION_LOCKED_BOOT_COMPLETED) {
+        if (intent.action != Intent.ACTION_BOOT_COMPLETED) {
             return
         }
 
         Log.d("BootReceiver", "Boot completed, checking for auto-reconnect")
 
+        val pendingResult = goAsync()
         val app = context.applicationContext as NotiMirrorApp
         val settings = app.container.settings
 
         // Check if we have a saved device and auto-reconnect is enabled
         CoroutineScope(Dispatchers.IO).launch {
-            val lastDevice = settings.lastDeviceAddress.first()
-            val autoReconnect = settings.autoReconnect.first()
+            try {
+                val lastDevice = settings.lastDeviceAddress.first()
+                val autoReconnect = settings.autoReconnect.first()
 
-            if (lastDevice != null && autoReconnect) {
-                Log.d("BootReceiver", "Starting service with saved device: $lastDevice")
+                if (lastDevice != null && autoReconnect) {
+                    Log.d("BootReceiver", "Starting service with saved device: $lastDevice")
 
-                val serviceIntent = Intent(context, AncsForegroundService::class.java).apply {
-                    action = ACTION_CONNECT
-                    putExtra(EXTRA_DEVICE_ADDRESS, lastDevice)
+                    val serviceIntent = Intent(context, AncsForegroundService::class.java).apply {
+                        action = ACTION_CONNECT
+                        putExtra(EXTRA_DEVICE_ADDRESS, lastDevice)
+                    }
+
+                    runCatching {
+                        context.startForegroundService(serviceIntent)
+                    }.onFailure { e ->
+                        Log.w("BootReceiver", "Deferred startForegroundService on boot: ${e.message}")
+                    }
                 }
-
-                context.startForegroundService(serviceIntent)
+            } catch (e: Exception) {
+                Log.w("BootReceiver", "Boot auto-reconnect skipped: ${e.message}")
+            } finally {
+                pendingResult.finish()
             }
         }
     }

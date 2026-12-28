@@ -24,6 +24,7 @@ class AppSettings(private val context: Context) {
         val LAST_DEVICE_ADDRESS = stringPreferencesKey("last_device")
         val ONBOARDING_DONE = booleanPreferencesKey("onboarding_done")
         val SHOW_ANDROID_NOTIFICATIONS = booleanPreferencesKey("show_android_notifications")
+        val FLOATING_BANNER_ENABLED = booleanPreferencesKey("floating_banner_enabled")
         val VERBOSE_DEBUG_LOGGING = booleanPreferencesKey("verbose_debug_logging")
         val APP_DISPLAY_NAMES = stringPreferencesKey("app_display_names")
     }
@@ -37,6 +38,7 @@ class AppSettings(private val context: Context) {
     val lastDeviceAddress: Flow<String?> = context.dataStore.data.map { it[Keys.LAST_DEVICE_ADDRESS] }
     val onboardingDone: Flow<Boolean> = context.dataStore.data.map { it[Keys.ONBOARDING_DONE] ?: false }
     val showAndroidNotifications: Flow<Boolean> = context.dataStore.data.map { it[Keys.SHOW_ANDROID_NOTIFICATIONS] ?: true }
+    val floatingBannerEnabled: Flow<Boolean> = context.dataStore.data.map { it[Keys.FLOATING_BANNER_ENABLED] ?: true }
     val verboseDebugLogging: Flow<Boolean> = context.dataStore.data.map { it[Keys.VERBOSE_DEBUG_LOGGING] ?: false }
     val appDisplayNames: Flow<Map<String, String>> = context.dataStore.data.map {
         decodeStringMap(it[Keys.APP_DISPLAY_NAMES].orEmpty())
@@ -48,6 +50,7 @@ class AppSettings(private val context: Context) {
     suspend fun setLastDeviceAddress(addr: String) = context.dataStore.edit { it[Keys.LAST_DEVICE_ADDRESS] = addr }
     suspend fun setOnboardingDone(v: Boolean) = context.dataStore.edit { it[Keys.ONBOARDING_DONE] = v }
     suspend fun setShowAndroidNotifications(v: Boolean) = context.dataStore.edit { it[Keys.SHOW_ANDROID_NOTIFICATIONS] = v }
+    suspend fun setFloatingBannerEnabled(v: Boolean) = context.dataStore.edit { it[Keys.FLOATING_BANNER_ENABLED] = v }
     suspend fun setVerboseDebugLogging(v: Boolean) = context.dataStore.edit { it[Keys.VERBOSE_DEBUG_LOGGING] = v }
     suspend fun setAppDisplayName(bundleId: String, displayName: String) = context.dataStore.edit { prefs ->
         val current = decodeStringMap(prefs[Keys.APP_DISPLAY_NAMES].orEmpty()).toMutableMap()

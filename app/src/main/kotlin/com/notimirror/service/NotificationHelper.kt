@@ -7,12 +7,14 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.RemoteInput
+import androidx.core.graphics.drawable.IconCompat
 import com.notimirror.MainActivity
 import com.notimirror.R
 import com.notimirror.data.IPhoneNotification
@@ -22,8 +24,10 @@ class NotificationHelper(private val context: Context) {
 
     companion object {
         const val CHANNEL_GROUP_ID = "iphone_apps"
-        const val CHANNEL_GROUP_NAME = "iPhone Apps"
-        private const val CHANNEL_PREFIX = "iphone_"
+        const val CHANNEL_GROUP_NAME = "iPhone 应用通知"
+        const val CHANNEL_IPHONE_NOTIFICATIONS = "iphone_notifications"
+        const val CHANNEL_IPHONE_SHADE_SILENT = "iphone_notifications_shade"
+        private const val LEGACY_CHANNEL_PREFIX = "iphone_"
         const val NOTIFICATION_BASE_ID = 10000
 
         // Call notification specific
@@ -39,11 +43,13 @@ class NotificationHelper(private val context: Context) {
     }
 
     private val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-    private val createdChannels = mutableSetOf<String>()
 
     init {
         createChannelGroup()
+        createUnifiedNotificationsChannel()
+        createShadeSilentChannel()
         createIncomingCallChannel()
+        cleanupLegacyPerAppChannels()
     }
 
     private fun createChannelGroup() {
@@ -53,14 +59,73 @@ class NotificationHelper(private val context: Context) {
         }
     }
 
+    /**
+     * Single unified channel for all mirrored iPhone app notifications.
+     * On HyperOS / MIUI, floating notifications (悬浮通知) must be enabled per channel,
+     * so sharing one channel lets the user enable floating banners once for all iPhone apps.
+     */
+    private fun createUnifiedNotificationsChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                CHANNEL_IPHONE_NOTIFICATIONS,
+                "iPhone 通知",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "All mirrored notifications from your iPhone"
+                group = CHANNEL_GROUP_ID
+                enableVibration(true)
+                setShowBadge(true)
+                lockscreenVisibility = android.app.Notification.VISIBILITY_PRIVATE
+            }
+            notificationManager.createNotificationChannel(channel)
+        }
+    }
+
+    /**
+     * Quiet shade-only channel used when the custom floating banner is active, so messages stay
+     * in the pull-down notification shade without double-popping HyperOS's own NotiMirror banner.
+     */
+    private fun createShadeSilentChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                CHANNEL_IPHONE_SHADE_SILENT,
+                "iPhone 通知栏记录（静音）",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "Keeps mirrored iPhone notifications in the shade when floating banner is active"
+                group = CHANNEL_GROUP_ID
+                enableVibration(false)
+                setSound(null, null)
+                setShowBadge(true)
+                lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
+            }
+            notificationManager.createNotificationChannel(channel)
+        }
+    }
+
+    private fun cleanupLegacyPerAppChannels() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            notificationManager.notificationChannels
+                .filter { ch ->
+                    ch.id.startsWith(LEGACY_CHANNEL_PREFIX) &&
+                        ch.id != CHANNEL_IPHONE_NOTIFICATIONS &&
+                        ch.id != CHANNEL_IPHONE_SHADE_SILENT &&
+                        ch.id != CHANNEL_INCOMING_CALL
+                }
+                .forEach { ch ->
+                    notificationManager.deleteNotificationChannel(ch.id)
+                }
+        }
+    }
+
     private fun createIncomingCallChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_INCOMING_CALL,
-                "Incoming Calls from iPhone",
+                "iPhone 来电提醒",
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "Incoming call notifications from iPhone"
+                description = "来自 iPhone 的来电通知"
                 group = CHANNEL_GROUP_ID
                 enableVibration(true)
                 vibrationPattern = longArrayOf(0, 1000, 500, 1000, 500, 1000) // Ring pattern
@@ -72,44 +137,23 @@ class NotificationHelper(private val context: Context) {
         }
     }
 
-    private fun getOrCreateChannelForApp(appIdentifier: String): String {
-        val channelId = CHANNEL_PREFIX + appIdentifier.replace(".", "_")
-
-        if (channelId !in createdChannels && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            // Extract and format app name from bundle ID
-            val appName = AppNameFormatter.format(appIdentifier)
-
-            // Determine if this is a messaging app that should have higher importance
-            val isMessagingApp = appIdentifier in listOf(
-                "com.apple.MobileSMS",
-                "net.whatsapp.WhatsApp",
-                "com.facebook.Messenger",
-                "ph.telegra.Telegraph",
-                "com.viber.Viber",
-                "com.discord.Discord",
-                "com.slack.Slack"
-            )
-
-            val channel = NotificationChannel(
-                channelId,
-                appName,
-                if (isMessagingApp) NotificationManager.IMPORTANCE_HIGH else NotificationManager.IMPORTANCE_DEFAULT
-            ).apply {
-                description = "Notifications from $appName on iPhone"
-                group = CHANNEL_GROUP_ID
-                enableVibration(true)
-                setShowBadge(true)
-                lockscreenVisibility = android.app.Notification.VISIBILITY_PRIVATE
-            }
-
-            notificationManager.createNotificationChannel(channel)
-            createdChannels.add(channelId)
-        }
-
-        return channelId
+    fun updateChannelName(@Suppress("UNUSED_PARAMETER") appIdentifier: String, @Suppress("UNUSED_PARAMETER") appDisplayName: String) {
+        // Unified single channel (CHANNEL_IPHONE_NOTIFICATIONS) is used for all iPhone apps.
     }
 
-    fun showNotification(notification: IPhoneNotification) {
+    private fun getNotificationsChannelId(): String {
+        createUnifiedNotificationsChannel()
+        return CHANNEL_IPHONE_NOTIFICATIONS
+    }
+
+    fun showNotification(
+        notification: IPhoneNotification,
+        resolvedAppName: String? = null,
+        appIcon: Bitmap? = null,
+        silentUpdate: Boolean = false,
+        shadeOnlySilent: Boolean = false,
+        showBody: Boolean = true
+    ) {
         // Check if we have permission to post notifications
         if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) {
             return
@@ -122,7 +166,7 @@ class NotificationHelper(private val context: Context) {
                 return
             }
             "MissedCall" -> {
-                showMissedCallNotification(notification)
+                showMissedCallNotification(notification, appIcon = appIcon, shadeOnlySilent = shadeOnlySilent)
                 return
             }
         }
@@ -138,24 +182,37 @@ class NotificationHelper(private val context: Context) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        // Get or create a channel for this specific app
-        val channelId = getOrCreateChannelForApp(notification.appIdentifier)
+        val appName = resolvedAppName?.takeIf { it.isNotBlank() }
+            ?: AppNameFormatter.format(notification.appIdentifier)
+
+        // Use quiet shade channel when floating overlay banner already popped on screen,
+        // avoiding double banners on HyperOS.
+        val channelId = if (shadeOnlySilent) {
+            createShadeSilentChannel()
+            CHANNEL_IPHONE_SHADE_SILENT
+        } else {
+            getNotificationsChannelId()
+        }
 
         // Build the notification title
         // For SMS, title is usually the sender's name
         val title = when {
             notification.title.isNotBlank() -> notification.title
             notification.subtitle.isNotBlank() && notification.appIdentifier == "com.apple.MobileSMS" -> notification.subtitle
-            notification.appIdentifier.isNotBlank() -> AppNameFormatter.format(notification.appIdentifier)
-            else -> "iPhone Notification"
+            notification.appIdentifier.isNotBlank() -> appName
+            else -> "iPhone 通知"
         }
 
-        // Build the notification text
-        val text = when {
-            notification.message.isNotBlank() -> notification.message
-            notification.subtitle.isNotBlank() && notification.appIdentifier != "com.apple.MobileSMS" -> notification.subtitle
-            notification.title.isNotBlank() && notification.appIdentifier == "com.apple.MobileSMS" -> notification.title
-            else -> "New notification from iPhone"
+        // Build the notification text (respect showBody privacy toggle)
+        val text = if (!showBody) {
+            "收到来自 iPhone 的新通知"
+        } else {
+            when {
+                notification.message.isNotBlank() -> notification.message
+                notification.subtitle.isNotBlank() && notification.appIdentifier != "com.apple.MobileSMS" -> notification.subtitle
+                notification.title.isNotBlank() && notification.appIdentifier == "com.apple.MobileSMS" -> notification.title
+                else -> "收到来自 iPhone 的新通知"
+            }
         }
 
         // Select appropriate icon based on category
@@ -170,6 +227,13 @@ class NotificationHelper(private val context: Context) {
         // Determine if this is a messaging notification for Android Auto
         val isMessagingApp = notification.appIdentifier in listOf(
             "com.apple.MobileSMS",
+            "com.tencent.xin",
+            "com.tencent.mqq",
+            "com.tencent.tim",
+            "com.tencent.ww",
+            "com.alibaba.DingTalk",
+            "com.bytedance.ee.lark",
+            "com.ss.android.lark",
             "net.whatsapp.WhatsApp",
             "com.facebook.Messenger",
             "ph.telegra.Telegraph",
@@ -184,10 +248,22 @@ class NotificationHelper(private val context: Context) {
 
         val builder = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(icon)
-            .setContentTitle(title)
+            .setContentTitle(
+                if (appName.isNotBlank() && appName != "Unknown" && title != appName) {
+                    "$appName · $title"
+                } else {
+                    title
+                }
+            )
             .setContentText(text)
+            .apply {
+                if (appIcon != null) {
+                    setLargeIcon(appIcon)
+                }
+            }
             .setPriority(
-                if (isMessagingApp || notification.eventFlags.isImportant)
+                if (shadeOnlySilent) NotificationCompat.PRIORITY_LOW
+                else if (isMessagingApp || notification.eventFlags.isImportant)
                     NotificationCompat.PRIORITY_HIGH
                 else
                     NotificationCompat.PRIORITY_DEFAULT
@@ -196,7 +272,7 @@ class NotificationHelper(private val context: Context) {
             .setAutoCancel(true)
             .setWhen(System.currentTimeMillis())
             .setShowWhen(true)
-            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE) // Show on lock screen
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC) // Show full title/text directly without hiding behind collapsed summary
             .setCategory(
                 if (isMessagingApp) NotificationCompat.CATEGORY_MESSAGE
                 else when (notification.categoryId.name) {
@@ -207,82 +283,28 @@ class NotificationHelper(private val context: Context) {
                 }
             )
 
-        // Add subtitle as subtext if available
-        if (notification.subtitle.isNotBlank() && notification.message.isNotBlank()) {
-            builder.setSubText(notification.subtitle)
+        // Add original iPhone app name / subtitle as subtext
+        val subText = when {
+            notification.subtitle.isNotBlank() && notification.message.isNotBlank() -> notification.subtitle
+            appName.isNotBlank() && appName != "Unknown" -> appName
+            else -> null
+        }
+        if (subText != null) {
+            builder.setSubText(subText)
         }
 
-        // Use BigTextStyle if the message is long
-        if (text.length > 50) {
+        // Use BigTextStyle for clean display of title, full message, and LargeIcon (original iOS app icon)
+        // directly in the collapsed/shade view without HyperOS collapsing MessagingStyle avatars.
+        if (text.length > 30) {
             builder.setStyle(NotificationCompat.BigTextStyle().bigText(text))
         }
 
-        // Mark as silent if flagged
-        if (notification.eventFlags.isSilent) {
+        // Mark as silent if flagged, refreshing, or when custom floating banner already alerted
+        if (notification.eventFlags.isSilent || silentUpdate || shadeOnlySilent) {
             builder.setSilent(true)
         }
-
-        // Add Android Auto support for messaging notifications
-        if (isMessagingApp) {
-            // For messaging apps, create a MessagingStyle for better Android Auto display
-            // The sender's name is extracted from the notification
-            val senderName = when {
-                notification.title.isNotBlank() -> notification.title
-                notification.subtitle.isNotBlank() && notification.appIdentifier == "com.apple.MobileSMS" -> notification.subtitle
-                notification.subtitle.isNotBlank() -> notification.subtitle
-                else -> AppNameFormatter.format(notification.appIdentifier)
-            }
-
-            // CRITICAL: MessagingStyle constructor needs the USER (you), not the sender
-            // Person objects need unique keys for Android Auto to track conversations
-            val user = androidx.core.app.Person.Builder()
-                .setName("Me")  // Represents the user reading the messages
-                .setKey("user_self")  // Unique key for the user
-                .setImportant(false)
-                .build()
-
-            // The sender who sent the message - use sender name as unique key
-            val sender = androidx.core.app.Person.Builder()
-                .setName(senderName)
-                .setKey("sender_${senderName.hashCode()}")  // Unique key per sender
-                .setImportant(true)
-                .build()
-
-            // Use actual notification timestamp, not current time
-            val timestamp = if (notification.date.isNotBlank()) {
-                try {
-                    val formatter = java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss")
-                    val dt = java.time.LocalDateTime.parse(notification.date, formatter)
-                    dt.atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
-                } catch (e: Exception) {
-                    System.currentTimeMillis()
-                }
-            } else {
-                notification.receivedAt.toEpochMilli()
-            }
-
-            val messagingStyle = NotificationCompat.MessagingStyle(user)
-                .addMessage(text, timestamp, sender)
-
-            // Set conversation title to app name so we know which app it's from
-            // For SMS, don't set a conversation title as the sender name is enough
-            if (notification.appIdentifier != "com.apple.MobileSMS") {
-                messagingStyle.setConversationTitle(AppNameFormatter.format(notification.appIdentifier))
-            }
-
-            // Mark as group conversation if there's a conversation title
-            if (notification.appIdentifier != "com.apple.MobileSMS") {
-                messagingStyle.setGroupConversation(false)  // One-on-one chat from app
-            }
-
-            builder.setStyle(messagingStyle)
-                .setShortcutId("${notification.appIdentifier}_${senderName.hashCode()}")  // Conversation ID for Android Auto
-
-            // Add required Android Auto actions - CRITICAL for Android Auto display
-            builder.addAction(createReplyAction(notification.uid))
-            builder.addAction(createMarkAsReadAction(notification.uid))
-
-            // Remove CarExtender as it's deprecated in favor of proper actions
+        if (silentUpdate) {
+            builder.setOnlyAlertOnce(true)
         }
 
         with(NotificationManagerCompat.from(context)) {
@@ -290,11 +312,18 @@ class NotificationHelper(private val context: Context) {
         }
     }
 
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val stopVibrationRunnable = Runnable { stopCallVibration() }
+
     private fun showIncomingCallNotification(notification: IPhoneNotification) {
-        // Vibrate for incoming call
+        // Vibrate safely for incoming call, with a 35s auto-stop guard so it can never get stuck
         val vibrator = context.getSystemService(Vibrator::class.java)
-        val pattern = longArrayOf(0, 1000, 500, 1000, 500, 1000) // Ring pattern
-        vibrator.vibrate(VibrationEffect.createWaveform(pattern, 0)) // Repeat
+        if (vibrator != null && vibrator.hasVibrator()) {
+            val pattern = longArrayOf(0, 1000, 500, 1000, 500, 1000) // Ring pattern
+            vibrator.vibrate(VibrationEffect.createWaveform(pattern, 0)) // Repeat
+            mainHandler.removeCallbacks(stopVibrationRunnable)
+            mainHandler.postDelayed(stopVibrationRunnable, 35_000L)
+        }
 
         // Create intents for answer and decline actions
         val answerIntent = Intent(context, CallActionReceiver::class.java).apply {
@@ -334,7 +363,7 @@ class NotificationHelper(private val context: Context) {
         val callerName = when {
             notification.title.isNotBlank() -> notification.title
             notification.subtitle.isNotBlank() -> notification.subtitle
-            else -> "Unknown Caller"
+            else -> "未知来电"
         }
 
         val phoneNumber = when {
@@ -346,7 +375,7 @@ class NotificationHelper(private val context: Context) {
         // Build the notification with call-specific styling
         val builder = NotificationCompat.Builder(context, CHANNEL_INCOMING_CALL)
             .setSmallIcon(R.drawable.ic_call)
-            .setContentTitle("Incoming call on iPhone")
+            .setContentTitle("iPhone 来电")
             .setContentText(callerName)
             .setSubText(phoneNumber)
             .setPriority(NotificationCompat.PRIORITY_MAX)
@@ -364,7 +393,7 @@ class NotificationHelper(private val context: Context) {
         if (notification.eventFlags.hasPositiveAction) {
             builder.addAction(
                 R.drawable.ic_call,
-                "Answer on iPhone",
+                "接听",
                 answerPendingIntent
             )
         }
@@ -372,7 +401,7 @@ class NotificationHelper(private val context: Context) {
         if (notification.eventFlags.hasNegativeAction) {
             builder.addAction(
                 R.drawable.ic_call_missed,
-                "Decline",
+                "挂断",
                 declinePendingIntent
             )
         }
@@ -384,7 +413,7 @@ class NotificationHelper(private val context: Context) {
             .build()
 
         val messagingStyle = NotificationCompat.MessagingStyle(person)
-            .setConversationTitle("Incoming Call")
+            .setConversationTitle("iPhone 来电")
 
         builder.setStyle(messagingStyle)
 
@@ -406,12 +435,16 @@ class NotificationHelper(private val context: Context) {
 
     private var activeCallNotificationUid: Int? = null
 
-    private fun showMissedCallNotification(notification: IPhoneNotification) {
+    private fun showMissedCallNotification(
+        notification: IPhoneNotification,
+        appIcon: Bitmap? = null,
+        shadeOnlySilent: Boolean = false
+    ) {
         // Extract caller info
         val callerName = when {
             notification.title.isNotBlank() -> notification.title
             notification.subtitle.isNotBlank() -> notification.subtitle
-            else -> "Unknown Caller"
+            else -> "未知来电"
         }
 
         val phoneNumber = when {
@@ -431,12 +464,27 @@ class NotificationHelper(private val context: Context) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val builder = NotificationCompat.Builder(context, getOrCreateChannelForApp("com.apple.mobilephone"))
+        val channelId = if (shadeOnlySilent) {
+            createShadeSilentChannel()
+            CHANNEL_IPHONE_SHADE_SILENT
+        } else {
+            getNotificationsChannelId()
+        }
+
+        val builder = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(R.drawable.ic_call_missed)
-            .setContentTitle("Missed call on iPhone")
+            .setContentTitle("iPhone 未接来电")
             .setContentText(callerName)
             .setSubText(phoneNumber)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .apply {
+                if (appIcon != null) {
+                    setLargeIcon(appIcon)
+                }
+                if (shadeOnlySilent) {
+                    setSilent(true)
+                }
+            }
+            .setPriority(if (shadeOnlySilent) NotificationCompat.PRIORITY_LOW else NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setContentIntent(contentPendingIntent)
             .setAutoCancel(true)
@@ -460,7 +508,7 @@ class NotificationHelper(private val context: Context) {
 
             builder.addAction(
                 R.drawable.ic_call,
-                "Call Back",
+                "回拨",
                 callBackPendingIntent
             )
         }
@@ -471,15 +519,19 @@ class NotificationHelper(private val context: Context) {
         }
     }
 
+    fun stopCallVibration() {
+        mainHandler.removeCallbacks(stopVibrationRunnable)
+        context.getSystemService(Vibrator::class.java)?.cancel()
+        activeCallNotificationUid = null
+    }
+
     fun cancelNotification(uid: Int) {
         android.util.Log.d("NotificationHelper", "cancelNotification uid=$uid, activeCallUid=$activeCallNotificationUid")
 
         // Stop vibration if this was a call notification
         if (uid == activeCallNotificationUid) {
             android.util.Log.d("NotificationHelper", "Canceling vibration for call uid=$uid")
-            val vibrator = context.getSystemService(Vibrator::class.java)
-            vibrator.cancel()
-            activeCallNotificationUid = null
+            stopCallVibration()
         }
 
         with(NotificationManagerCompat.from(context)) {
@@ -489,10 +541,8 @@ class NotificationHelper(private val context: Context) {
 
     fun cancelAllNotifications() {
         // Stop any active call vibration
-        activeCallNotificationUid?.let {
-            val vibrator = context.getSystemService(Vibrator::class.java)
-            vibrator.cancel()
-            activeCallNotificationUid = null
+        if (activeCallNotificationUid != null) {
+            stopCallVibration()
         }
 
         with(NotificationManagerCompat.from(context)) {
@@ -564,9 +614,8 @@ class CallActionReceiver : BroadcastReceiver() {
         val notificationUid = intent.getIntExtra(NotificationHelper.EXTRA_NOTIFICATION_UID, -1)
         if (notificationUid == -1) return
 
-        // Stop vibration
-        val vibrator = context.getSystemService(Vibrator::class.java)
-        vibrator.cancel()
+        // Stop vibration safely
+        context.getSystemService(Vibrator::class.java)?.cancel()
 
         // Get the connection manager and repository from the app container
         val app = context.applicationContext as? com.notimirror.NotiMirrorApp

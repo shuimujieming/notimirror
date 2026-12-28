@@ -1,7 +1,11 @@
 package com.notimirror.data
 
 import android.content.Context
+import android.graphics.Bitmap
+import com.notimirror.service.FloatingBannerManager
 import com.notimirror.service.NotificationHelper
+import com.notimirror.utils.AppIconCache
+import com.notimirror.utils.AppNameFormatter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -17,9 +21,19 @@ class NotificationRepository(
     private val appSettings: AppSettings
 ) {
     private val notificationHelper = NotificationHelper(context)
+    val floatingBannerManager = FloatingBannerManager(context)
+    val appIconCache = AppIconCache(context)
     private val scope = CoroutineScope(Dispatchers.Main)
-    private var showAndroidNotifications = false
+    @Volatile
+    private var showAndroidNotifications = true
+    @Volatile
+    private var showBody = true
+    @Volatile
+    private var floatingBannerEnabled = true
+    @Volatile
     private var verboseDebugLogging = false
+    @Volatile
+    private var filteredApps: Set<String> = emptySet()
 
     private val _notifications = MutableStateFlow<List<IPhoneNotification>>(emptyList())
     val notifications: StateFlow<List<IPhoneNotification>> = _notifications.asStateFlow()
@@ -42,13 +56,37 @@ class NotificationRepository(
             showAndroidNotifications = enabled
         }.launchIn(scope)
 
+        appSettings.showBody.onEach { enabled ->
+            showBody = enabled
+        }.launchIn(scope)
+
+        appSettings.floatingBannerEnabled.onEach { enabled ->
+            floatingBannerEnabled = enabled
+        }.launchIn(scope)
+
         appSettings.appDisplayNames.onEach { names ->
             _appDisplayNames.value = names
+            // Pre-fetch original iOS icons for already-known apps so future notifications have them immediately
+            names.keys.forEach { appIconCache.fetchIconIfNeeded(it) }
         }.launchIn(scope)
 
         appSettings.verboseDebugLogging.onEach { enabled ->
             verboseDebugLogging = enabled
         }.launchIn(scope)
+
+        appSettings.filteredApps.onEach { apps ->
+            val newlyFiltered = apps - filteredApps
+            filteredApps = apps
+            if (newlyFiltered.isNotEmpty()) {
+                _notifications.value
+                    .filter { it.appIdentifier in newlyFiltered }
+                    .forEach { notificationHelper.cancelNotification(it.uid) }
+            }
+        }.launchIn(scope)
+    }
+
+    fun stopActiveCallAlert() {
+        notificationHelper.stopCallVibration()
     }
 
     fun addOrUpdate(notification: IPhoneNotification) {
@@ -57,11 +95,6 @@ class NotificationRepository(
             if (index >= 0) {
                 current.toMutableList().also { it[index] = notification }
             } else {
-                // Track calls in history
-                when (notification.categoryId.name) {
-                    "IncomingCall" -> addCallToHistory(notification, CallType.INCOMING)
-                    "MissedCall" -> addCallToHistory(notification, CallType.MISSED)
-                }
                 // Cap at 100 most recent notifications to avoid performance issues
                 (listOf(notification) + current).take(100)
             }
@@ -73,6 +106,7 @@ class NotificationRepository(
         // But DO cancel the Android system notification to stop vibration/sounds
         // Always cancel regardless of setting - if notification exists, stop it
         android.util.Log.d("NotificationRepository", "remove() called for uid=$uid")
+        floatingBannerManager.dismissIfMatches(uid)
         notificationHelper.cancelNotification(uid)
     }
 
@@ -96,6 +130,7 @@ class NotificationRepository(
             logDebugEvent("📱 SMS: title='$title', subtitle='$subtitle', message='${message.take(100)}'")
         }
 
+        var updatedNotification: IPhoneNotification? = null
         _notifications.update { current ->
             current.map { n ->
                 if (n.uid == uid) {
@@ -106,25 +141,146 @@ class NotificationRepository(
                         message = message,
                         date = date
                     )
-                    // Show Android notification if enabled and we have content
-                    // For SMS, prioritize message over title
-                    val hasContent = if (cleanAppId == "com.apple.MobileSMS") {
-                        message.isNotBlank() || title.isNotBlank() || subtitle.isNotBlank()
-                    } else {
-                        title.isNotBlank() || message.isNotBlank()
-                    }
-
-                    if (showAndroidNotifications && hasContent) {
-                        notificationHelper.showNotification(updated)
-                    }
+                    updatedNotification = updated
                     updated
                 } else n
             }
         }
+
+        val updated = updatedNotification ?: return
+
+        // Record call history now that caller name and phone number are populated
+        when (updated.categoryId.name) {
+            "IncomingCall" -> addCallToHistory(updated, CallType.INCOMING)
+            "MissedCall" -> addCallToHistory(updated, CallType.MISSED)
+        }
+
+        // Skip Android notification popup if app is filtered or this is an old pre-existing
+        // lock-screen notification replayed on Bluetooth reconnect (except active incoming calls).
+        val isFiltered = cleanAppId in filteredApps
+        val isPreExistingNonCall = updated.eventFlags.isPreExisting &&
+            updated.categoryId.name != "IncomingCall"
+        val hasContent = if (cleanAppId == "com.apple.MobileSMS") {
+            message.isNotBlank() || title.isNotBlank() || subtitle.isNotBlank()
+        } else {
+            title.isNotBlank() || message.isNotBlank()
+        }
+
+        val resolvedName = AppNameFormatter.format(cleanAppId, this)
+        val cachedIcon = appIconCache.getCachedIcon(cleanAppId)
+        val initialIcon = cachedIcon ?: appIconCache.getFallbackIcon(cleanAppId, resolvedName)
+        val isModifiedUpdate = updated.eventId == AncsEventId.NotificationModified
+        val useFloatingBanner = floatingBannerEnabled &&
+            floatingBannerManager.canDrawOverlays() &&
+            updated.categoryId.name != "IncomingCall"
+
+        if (hasContent && !isFiltered && !isPreExistingNonCall) {
+            if (useFloatingBanner) {
+                showFloatingBannerFor(
+                    updated,
+                    resolvedName,
+                    initialIcon,
+                    silent = updated.eventFlags.isSilent || isModifiedUpdate,
+                    onlyUpdateIfVisible = isModifiedUpdate
+                )
+            }
+            if (showAndroidNotifications) {
+                notificationHelper.showNotification(
+                    updated,
+                    resolvedAppName = resolvedName,
+                    appIcon = initialIcon,
+                    silentUpdate = isModifiedUpdate,
+                    shadeOnlySilent = useFloatingBanner,
+                    showBody = showBody
+                )
+            }
+        }
+
+        // If this app's original iOS icon isn't cached yet, fetch it from Apple's App Store API
+        // and silently refresh the active banner & notification once downloaded.
+        if (cachedIcon == null && cleanAppId.isNotBlank()) {
+            appIconCache.fetchIconIfNeeded(cleanAppId) { downloadedIcon ->
+                if (hasContent && cleanAppId !in filteredApps && !isPreExistingNonCall) {
+                    val latestName = AppNameFormatter.format(cleanAppId, this)
+                    val bannerActive = floatingBannerEnabled &&
+                        floatingBannerManager.canDrawOverlays() &&
+                        updated.categoryId.name != "IncomingCall"
+                    if (bannerActive) {
+                        showFloatingBannerFor(
+                            updated,
+                            latestName,
+                            downloadedIcon,
+                            silent = true,
+                            onlyUpdateIfVisible = true
+                        )
+                    }
+                    if (showAndroidNotifications) {
+                        notificationHelper.showNotification(
+                            updated,
+                            resolvedAppName = latestName,
+                            appIcon = downloadedIcon,
+                            silentUpdate = true,
+                            shadeOnlySilent = bannerActive,
+                            showBody = showBody
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun showTestFloatingBanner() {
+        val sampleAppId = "com.tencent.xin"
+        val sampleName = AppNameFormatter.format(sampleAppId, this)
+        val icon = appIconCache.getCachedIcon(sampleAppId)
+            ?: appIconCache.getFallbackIcon(sampleAppId, sampleName)
+        floatingBannerManager.show(
+            uid = -999,
+            appName = sampleName,
+            title = "测试联系人",
+            message = "原版 iOS 图标悬浮横幅已启用，上滑或左右滑可关闭",
+            icon = icon,
+            silent = false
+        )
+    }
+
+    private fun showFloatingBannerFor(
+        notification: IPhoneNotification,
+        appName: String,
+        icon: Bitmap,
+        silent: Boolean,
+        onlyUpdateIfVisible: Boolean = false
+    ) {
+        val bannerTitle = when {
+            notification.title.isNotBlank() -> notification.title
+            notification.subtitle.isNotBlank() -> notification.subtitle
+            else -> appName
+        }
+        val bannerMessage = if (!showBody) {
+            "收到一条新通知"
+        } else {
+            when {
+                notification.subtitle.isNotBlank() && notification.message.isNotBlank() &&
+                    notification.subtitle != bannerTitle -> "${notification.subtitle} · ${notification.message}"
+                notification.message.isNotBlank() -> notification.message
+                notification.subtitle.isNotBlank() && notification.subtitle != bannerTitle -> notification.subtitle
+                else -> ""
+            }
+        }
+        floatingBannerManager.show(
+            uid = notification.uid,
+            appName = appName,
+            title = bannerTitle,
+            message = bannerMessage,
+            icon = icon,
+            silent = silent,
+            onlyUpdateIfVisible = onlyUpdateIfVisible
+        )
     }
 
     fun clear() {
         _notifications.update { emptyList() }
+        floatingBannerManager.dismissAll()
         // Cancel all Android notifications when clearing
         if (showAndroidNotifications) {
             notificationHelper.cancelAllNotifications()
@@ -150,8 +306,44 @@ class NotificationRepository(
     }
 
     fun updateAppDisplayName(appIdentifier: String, displayName: String) {
+        if (displayName.isBlank()) return
         _appDisplayNames.update { current ->
             current + (appIdentifier to displayName)
+        }
+        notificationHelper.updateChannelName(appIdentifier, displayName)
+        if (showAndroidNotifications && appIdentifier !in filteredApps) {
+            // Silently refresh the latest live notification for this app so its title/channel updates
+            // immediately once iOS returns the real display name via GetAppAttributes.
+            _notifications.value
+                .firstOrNull {
+                    it.appIdentifier == appIdentifier &&
+                        !it.eventFlags.isPreExisting &&
+                        (it.title.isNotBlank() || it.message.isNotBlank())
+                }
+                ?.let { latest ->
+                    val icon = appIconCache.getCachedIcon(appIdentifier)
+                        ?: appIconCache.getFallbackIcon(appIdentifier, displayName)
+                    val bannerActive = floatingBannerEnabled &&
+                        floatingBannerManager.canDrawOverlays() &&
+                        latest.categoryId.name != "IncomingCall"
+                    if (bannerActive) {
+                        showFloatingBannerFor(
+                            latest,
+                            displayName,
+                            icon,
+                            silent = true,
+                            onlyUpdateIfVisible = true
+                        )
+                    }
+                    notificationHelper.showNotification(
+                        latest,
+                        resolvedAppName = displayName,
+                        appIcon = icon,
+                        silentUpdate = true,
+                        shadeOnlySilent = bannerActive,
+                        showBody = showBody
+                    )
+                }
         }
         scope.launch {
             appSettings.setAppDisplayName(appIdentifier, displayName)

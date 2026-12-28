@@ -22,10 +22,28 @@ object AppNameFormatter {
             }
         }
 
-        // Fall back to hardcoded common iOS app bundle IDs
+        // Fall back to hardcoded common iOS app bundle IDs (used only before iOS GetAppAttributes returns)
         return when (appIdentifier) {
-            "com.apple.MobileSMS" -> "Messages"
-            "com.apple.mobilephone" -> "Phone"
+            "com.tencent.xin" -> "微信"
+            "com.tencent.mqq" -> "QQ"
+            "com.tencent.tim" -> "TIM"
+            "com.tencent.ww" -> "企业微信"
+            "com.alibaba.DingTalk", "com.laiwang.DingTalk" -> "钉钉"
+            "com.bytedance.ee.lark", "com.bytedance.ee.feishu", "com.ss.android.lark" -> "飞书"
+            "com.ss.iphone.ugc.Aweme" -> "抖音"
+            "com.ss.iphone.ugc.aweme.lite" -> "抖音极速版"
+            "com.xingin.discover" -> "小红书"
+            "tv.danmaku.bilianime" -> "哔哩哔哩"
+            "com.sina.weibo" -> "微博"
+            "com.alipay.iphoneclient" -> "支付宝"
+            "com.taobao.taobao4iphone" -> "淘宝"
+            "com.taobao.fleamarket" -> "闲鱼"
+            "com.360buy.jdmobile" -> "京东"
+            "com.xunmeng.pinduoduo" -> "拼多多"
+            "com.meituan.imeituan" -> "美团"
+            "me.ele.ios.eleme" -> "饿了么"
+            "com.apple.MobileSMS" -> "信息"
+            "com.apple.mobilephone" -> "电话"
             "com.apple.mobilemail" -> "Mail"
             "com.apple.mobilecal" -> "Calendar"
             "com.apple.reminders" -> "Reminders"

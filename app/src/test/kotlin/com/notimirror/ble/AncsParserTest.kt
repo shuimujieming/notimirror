@@ -79,6 +79,38 @@ class AncsParserTest {
     }
 
     @Test
+    fun dataSourceParserWaitsWhenPacketEndsOnAttributeBoundaryAndHandlesChineseUtf8() {
+        val uid = 28
+        val headerAndAppId = byteArrayOf(AncsCommandId.GET_NOTIFICATION_ATTRIBUTES) +
+            intToLe32(uid) +
+            attr(NotificationAttributeId.APP_IDENTIFIER, "com.tencent.xin")
+        val remaining = attr(NotificationAttributeId.TITLE, "张三") +
+            attr(NotificationAttributeId.SUBTITLE, "") +
+            attr(NotificationAttributeId.MESSAGE, "你好，这是一条测试中文微信消息") +
+            attr(NotificationAttributeId.DATE, "20261228T104139")
+
+        val parser = DataSourceParser()
+        // Packet 1 ends right on the boundary after APP_IDENTIFIER
+        assertNull(parser.append(headerAndAppId))
+
+        // Feed remaining bytes in 20-byte BLE chunks (splitting multi-byte UTF-8 characters)
+        var parsed: DataSourceResponse? = null
+        var offset = 0
+        while (offset < remaining.size) {
+            val end = minOf(offset + 20, remaining.size)
+            parsed = parser.append(remaining.copyOfRange(offset, end))
+            offset = end
+        }
+
+        require(parsed is ParsedNotificationAttributes)
+        assertEquals(uid, parsed.uid)
+        assertEquals("com.tencent.xin", parsed.appIdentifier)
+        assertEquals("张三", parsed.title)
+        assertEquals("你好，这是一条测试中文微信消息", parsed.message)
+        assertEquals("20261228T104139", parsed.date)
+    }
+
+    @Test
     fun buildGetNotificationAttributesCommandEncodesUidAndRequestedAttributes() {
         val command = buildGetNotificationAttributesCommand(0x01020304, maxLength = 100u)
 

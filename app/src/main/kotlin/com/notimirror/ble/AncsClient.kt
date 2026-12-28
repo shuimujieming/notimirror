@@ -41,6 +41,7 @@ class AncsClient(
     private val controlPointQueue = ArrayDeque<PendingAncsRequest>()
     private var inFlightRequest: PendingAncsRequest? = null
     private var responseTimeoutJob: Job? = null
+    private var subscribeJob: Job? = null
     private var drainPaused = false
 
     init {
@@ -81,12 +82,36 @@ class AncsClient(
     }
 
     private fun subscribeToAncsCharacteristics() {
-        scope.launch {
-            val nsOk = connectionManager.enableNotifications(AncsUuids.NOTIFICATION_SOURCE)
-            delay(200)  // Wait for NS descriptor write to complete
-            val dsOk = connectionManager.enableNotifications(AncsUuids.DATA_SOURCE)
-            Log.d(TAG, "NS subscription=$nsOk, DS subscription=$dsOk")
-            repository.logDebugEvent("Subscribed NS=$nsOk DS=$dsOk")
+        subscribeJob?.cancel()
+        subscribeJob = scope.launch {
+            // Subscribe to Data Source FIRST so iOS attribute responses are never missed
+            // when Notification Source immediately replays existing notifications on subscribe.
+            var dsOk = connectionManager.enableNotifications(AncsUuids.DATA_SOURCE)
+            var nsOk = if (dsOk) {
+                connectionManager.enableNotifications(AncsUuids.NOTIFICATION_SOURCE)
+            } else {
+                false
+            }
+
+            if (!dsOk || !nsOk) {
+                Log.w(TAG, "ANCS initial subscription incomplete (DS=$dsOk, NS=$nsOk) — retrying once in 1s")
+                delay(1_000)
+                if (!dsOk) {
+                    dsOk = connectionManager.enableNotifications(AncsUuids.DATA_SOURCE)
+                }
+                if (dsOk && !nsOk) {
+                    nsOk = connectionManager.enableNotifications(AncsUuids.NOTIFICATION_SOURCE)
+                }
+            }
+
+            Log.d(TAG, "ANCS subscription complete: DS=$dsOk, NS=$nsOk")
+            repository.logDebugEvent("Subscribed DS=$dsOk NS=$nsOk")
+
+            if (!dsOk || !nsOk) {
+                Log.w(TAG, "ANCS subscription failed after retry — forcing BLE reconnect to self-heal")
+                repository.logDebugEvent("ANCS subscribe failed — reconnecting")
+                connectionManager.reconnect()
+            }
         }
     }
 
@@ -312,6 +337,8 @@ class AncsClient(
 
     @Synchronized
     private fun resetProtocolState() {
+        subscribeJob?.cancel()
+        subscribeJob = null
         responseTimeoutJob?.cancel()
         responseTimeoutJob = null
         inFlightRequest = null

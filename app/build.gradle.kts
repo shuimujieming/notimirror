@@ -5,14 +5,14 @@ plugins {
 
 android {
     namespace = "com.notimirror"
-    compileSdk = 35
+    compileSdk = 34
 
     defaultConfig {
         applicationId = "com.notimirror"
         minSdk = 31
-        targetSdk = 35
-        versionCode = 4
-        versionName = "0.11.0"
+        targetSdk = 34
+        versionCode = 13
+        versionName = "1.1.0-fix9"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
