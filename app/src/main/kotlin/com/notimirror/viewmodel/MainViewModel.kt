@@ -90,6 +90,23 @@ class MainViewModel(
     val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
 
     private var scanJob: Job? = null
+    private var hasAttemptedAutoConnect = false
+    private var manuallyDisconnected = false
+
+    fun shouldAutoConnectOnLaunch(): Boolean {
+        if (hasAttemptedAutoConnect || manuallyDisconnected) return false
+        hasAttemptedAutoConnect = true
+        return true
+    }
+
+    fun markManuallyDisconnected() {
+        manuallyDisconnected = true
+    }
+
+    fun clearManualDisconnect() {
+        manuallyDisconnected = false
+        hasAttemptedAutoConnect = true
+    }
 
     fun startScan() {
         scanJob?.cancel()

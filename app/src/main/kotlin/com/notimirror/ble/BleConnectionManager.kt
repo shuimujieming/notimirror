@@ -42,7 +42,7 @@ sealed class ConnectionState {
 
 sealed class GattEvent {
     data class CharacteristicChanged(val uuid: UUID, val data: ByteArray) : GattEvent()
-    data class WriteResult(val uuid: UUID, val status: Int) : GattEvent()
+    data class WriteResult(val uuid: UUID, val status: Int, val commandId: Byte = -1) : GattEvent()
 }
 
 @SuppressLint("MissingPermission")
@@ -69,6 +69,7 @@ class BleConnectionManager(private val context: Context) {
     // Pending write queue — Android BLE allows only one in-flight write at a time
     private val writeQueue = ArrayDeque<Pair<UUID, ByteArray>>()
     private var writeInFlight = false
+    private var inFlightWriteCommandId: Byte = -1
     private var pendingDescriptorWrite: CompletableDeferred<Int>? = null
 
     private fun isActiveGatt(candidate: BluetoothGatt): Boolean = synchronized(gattLock) {
@@ -186,10 +187,13 @@ class BleConnectionManager(private val context: Context) {
             status: Int
         ) {
             if (!isActiveGatt(gatt)) return
-            _gattEvents.tryEmit(GattEvent.WriteResult(characteristic.uuid, status))
-            synchronized(writeLock) {
+            val cmdId = synchronized(writeLock) {
+                val id = inFlightWriteCommandId
+                inFlightWriteCommandId = -1
                 writeInFlight = false
+                id
             }
+            _gattEvents.tryEmit(GattEvent.WriteResult(characteristic.uuid, status, cmdId))
             drainWriteQueue()
         }
 
@@ -231,6 +235,7 @@ class BleConnectionManager(private val context: Context) {
         synchronized(writeLock) {
             writeQueue.clear()
             writeInFlight = false
+            inFlightWriteCommandId = -1
         }
         pendingDesc?.complete(BluetoothGatt.GATT_FAILURE)
         toClose?.close()
@@ -273,6 +278,7 @@ class BleConnectionManager(private val context: Context) {
             synchronized(writeLock) {
                 writeQueue.clear()
                 writeInFlight = false
+                inFlightWriteCommandId = -1
             }
 
             connectedDevice = device
@@ -389,8 +395,10 @@ class BleConnectionManager(private val context: Context) {
     private fun drainWriteQueue() {
         val next = synchronized(writeLock) {
             if (writeInFlight || writeQueue.isEmpty()) return
+            val item = writeQueue.removeFirst()
             writeInFlight = true
-            writeQueue.removeFirst()
+            inFlightWriteCommandId = item.second.firstOrNull() ?: -1
+            item
         }
         performWrite(next.first, next.second)
     }
@@ -399,9 +407,13 @@ class BleConnectionManager(private val context: Context) {
         val activeGatt = synchronized(gattLock) { this.gatt }
         val service = activeGatt?.getService(AncsUuids.SERVICE)
         val characteristic = service?.getCharacteristic(uuid)
+        val cmdId = data.firstOrNull() ?: -1
         if (activeGatt == null || characteristic == null) {
-            synchronized(writeLock) { writeInFlight = false }
-            _gattEvents.tryEmit(GattEvent.WriteResult(uuid, BluetoothGatt.GATT_FAILURE))
+            synchronized(writeLock) {
+                writeInFlight = false
+                inFlightWriteCommandId = -1
+            }
+            _gattEvents.tryEmit(GattEvent.WriteResult(uuid, BluetoothGatt.GATT_FAILURE, cmdId))
             drainWriteQueue()
             return
         }
@@ -421,8 +433,11 @@ class BleConnectionManager(private val context: Context) {
 
         if (!initiated) {
             Log.w(TAG, "writeCharacteristic failed immediately for $uuid")
-            synchronized(writeLock) { writeInFlight = false }
-            _gattEvents.tryEmit(GattEvent.WriteResult(uuid, BluetoothGatt.GATT_FAILURE))
+            synchronized(writeLock) {
+                writeInFlight = false
+                inFlightWriteCommandId = -1
+            }
+            _gattEvents.tryEmit(GattEvent.WriteResult(uuid, BluetoothGatt.GATT_FAILURE, cmdId))
             drainWriteQueue()
         }
     }

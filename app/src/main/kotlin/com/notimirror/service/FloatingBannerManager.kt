@@ -91,6 +91,7 @@ class FloatingBannerManager(private val context: Context) {
     private var dismissRunnable: Runnable? = null
     private var activeRingtone: Ringtone? = null
     private var lastAutoCopiedOtp: String? = null
+    private var lastAutoCopiedOtpAtMs: Long = 0L
 
     /** Invoked ONLY when the user explicitly swipes away a banner (not on auto-timeout). */
     var onUserSwipedDismiss: ((uids: Set<Int>) -> Unit)? = null
@@ -298,15 +299,22 @@ class FloatingBannerManager(private val context: Context) {
         val dndActive = isDoNotDisturbActive()
         val screenOn = (context.getSystemService(Context.POWER_SERVICE) as? PowerManager)?.isInteractive ?: true
 
-        // Auto-copy OTP to clipboard if enabled and not yet copied for this code
+        // Auto-copy OTP to clipboard if enabled (dedup within 30s so refreshes don't spam clipboard,
+        // while a resent identical OTP later is still copied cleanly)
         var otpAutoCopied = false
-        if (item.otpCode != null && item.autoCopyOtp && item.otpCode != lastAutoCopiedOtp) {
-            otpAutoCopied = copyToClipboard(item.otpCode)
-            if (otpAutoCopied) {
-                lastAutoCopiedOtp = item.otpCode
+        if (item.otpCode != null && item.autoCopyOtp) {
+            val nowMs = System.currentTimeMillis()
+            val recentlyCopiedSame = item.otpCode == lastAutoCopiedOtp &&
+                (nowMs - lastAutoCopiedOtpAtMs) < 30_000L
+            if (!recentlyCopiedSame) {
+                otpAutoCopied = copyToClipboard(item.otpCode)
+                if (otpAutoCopied) {
+                    lastAutoCopiedOtp = item.otpCode
+                    lastAutoCopiedOtpAtMs = nowMs
+                }
+            } else {
+                otpAutoCopied = true
             }
-        } else if (item.otpCode != null && item.otpCode == lastAutoCopiedOtp) {
-            otpAutoCopied = true
         }
 
         if (playAlert && !dndActive) {

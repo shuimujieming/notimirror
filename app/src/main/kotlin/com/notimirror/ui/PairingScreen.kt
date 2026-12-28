@@ -108,7 +108,7 @@ fun PairingScreen(vm: MainViewModel, onBack: () -> Unit) {
 
             item {
                 OutlinedButton(
-                    onClick = { disconnectService(context); onBack() },
+                    onClick = { vm.markManuallyDisconnected(); disconnectService(context); onBack() },
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Icon(Icons.Default.BluetoothDisabled, contentDescription = null)
@@ -213,6 +213,7 @@ private fun OnboardingCard(onDismiss: () -> Unit) {
 
 private fun connectToDevice(context: Context, address: String, vm: MainViewModel) {
     // Save the device address for auto-reconnect
+    vm.clearManualDisconnect()
     vm.setLastDeviceAddress(address)
 
     val intent = Intent(context, AncsForegroundService::class.java).apply {

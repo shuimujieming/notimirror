@@ -68,15 +68,13 @@ fun DashboardScreen(
     var searchQuery by remember { mutableStateOf("") }
     var selectedAppFilter by remember { mutableStateOf<String?>(null) }
 
-    // Auto-connect to saved device when address becomes available
-    var hasAttemptedConnection by remember { mutableStateOf(false) }
+    // Auto-connect to saved device once per session (survives screen rotation & respects manual disconnect)
     LaunchedEffect(lastDeviceAddress) {
-        if (!hasAttemptedConnection &&
-            connectionState == ConnectionState.Disconnected &&
+        if (connectionState == ConnectionState.Disconnected &&
             autoReconnect &&
-            lastDeviceAddress != null
+            lastDeviceAddress != null &&
+            vm.shouldAutoConnectOnLaunch()
         ) {
-            hasAttemptedConnection = true
             val intent = Intent(context, com.notimirror.service.AncsForegroundService::class.java).apply {
                 action = com.notimirror.service.ACTION_CONNECT
                 putExtra(com.notimirror.service.EXTRA_DEVICE_ADDRESS, lastDeviceAddress)

@@ -75,9 +75,11 @@ class AncsClient(
                 is GattEvent.CharacteristicChanged -> handleCharacteristicChanged(event)
                 is GattEvent.WriteResult -> {
                     if (event.status != 0) {
-                        Log.w(TAG, "Control Point write failed status=${event.status}")
-                        repository.logDebugEvent("CP write error status=${event.status}")
-                        completeInFlightRequest(success = false)
+                        Log.w(TAG, "Control Point write failed cmd=${event.commandId} status=${event.status}")
+                        repository.logDebugEvent("CP write error cmd=${event.commandId} status=${event.status}")
+                        if (event.commandId != AncsCommandId.PERFORM_NOTIFICATION_ACTION) {
+                            completeInFlightRequest(success = false)
+                        }
                     }
                 }
             }
