@@ -47,13 +47,20 @@ fun PairingScreen(vm: MainViewModel, onBack: () -> Unit) {
             )
         }
     ) { padding ->
-        LazyColumn(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            contentAlignment = Alignment.TopCenter
         ) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .widthIn(max = 760.dp)
+                    .fillMaxWidth(),
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
             if (showOnboarding) {
                 item {
                     OnboardingCard(onDismiss = { showOnboarding = false })
@@ -108,6 +115,7 @@ fun PairingScreen(vm: MainViewModel, onBack: () -> Unit) {
                     Spacer(Modifier.width(8.dp))
                     Text("断开连接")
                 }
+            }
             }
         }
     }

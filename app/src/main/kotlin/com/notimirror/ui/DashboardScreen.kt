@@ -1,10 +1,13 @@
 package com.notimirror.ui
 
 import android.content.Intent
+import android.content.res.Configuration
+import android.net.Uri
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -23,7 +26,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.notimirror.ble.ConnectionState
@@ -31,6 +36,7 @@ import com.notimirror.data.AncsCategoryId
 import com.notimirror.data.IPhoneNotification
 import com.notimirror.utils.AppJumpMapper
 import com.notimirror.utils.AppNameFormatter
+import com.notimirror.utils.LinkExtractor
 import com.notimirror.utils.OtpExtractor
 import com.notimirror.viewmodel.MainViewModel
 import java.time.ZoneId
@@ -45,6 +51,9 @@ fun DashboardScreen(
     onNavigateSettings: () -> Unit
 ) {
     val context = LocalContext.current
+    val config = LocalConfiguration.current
+    val isWideLandscape = config.screenWidthDp >= 900 && config.orientation == Configuration.ORIENTATION_LANDSCAPE
+
     val notifications by vm.notifications.collectAsState()
     val connectionState by vm.connectionState.collectAsState()
     val showBody by vm.showBody.collectAsState()
@@ -53,6 +62,7 @@ fun DashboardScreen(
     val lastDeviceAddress by vm.lastDeviceAddress.collectAsState()
     val autoReconnect by vm.autoReconnect.collectAsState()
     val appDisplayNames by vm.repository.appDisplayNames.collectAsState()
+    val iconVersion by vm.repository.appIconCache.iconVersion.collectAsState()
 
     var searchExpanded by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
@@ -87,7 +97,13 @@ fun DashboardScreen(
         }
     }
 
-    // Distinct apps for quick filter chips
+    // Distinct apps with notification counts
+    val appCounts = remember(baseNotifications) {
+        baseNotifications
+            .filter { it.appIdentifier.isNotBlank() }
+            .groupingBy { it.appIdentifier }
+            .eachCount()
+    }
     val availableApps = remember(baseNotifications, appDisplayNames) {
         baseNotifications
             .map { it.appIdentifier }
@@ -95,14 +111,12 @@ fun DashboardScreen(
             .distinct()
     }
 
-    // Reset chip filter if the selected app no longer exists in list
     LaunchedEffect(availableApps) {
         if (selectedAppFilter != null && selectedAppFilter !in availableApps) {
             selectedAppFilter = null
         }
     }
 
-    // Apply chip + search query filter
     val visibleNotifications = remember(baseNotifications, selectedAppFilter, searchQuery, appDisplayNames) {
         val byApp = if (selectedAppFilter == null) {
             baseNotifications
@@ -128,14 +142,16 @@ fun DashboardScreen(
             TopAppBar(
                 title = { Text("NotiMirror") },
                 actions = {
-                    IconButton(onClick = {
-                        searchExpanded = !searchExpanded
-                        if (!searchExpanded) searchQuery = ""
-                    }) {
-                        Icon(
-                            if (searchExpanded) Icons.Default.SearchOff else Icons.Default.Search,
-                            contentDescription = "搜索通知"
-                        )
+                    if (!isWideLandscape) {
+                        IconButton(onClick = {
+                            searchExpanded = !searchExpanded
+                            if (!searchExpanded) searchQuery = ""
+                        }) {
+                            Icon(
+                                if (searchExpanded) Icons.Default.SearchOff else Icons.Default.Search,
+                                contentDescription = "搜索通知"
+                            )
+                        }
                     }
                     ConnectionBadge(connectionState, onNavigatePairing)
                     IconButton(onClick = onNavigateDebug) {
@@ -148,20 +164,34 @@ fun DashboardScreen(
             )
         }
     ) { paddingValues ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(paddingValues)
-        ) {
-            if (baseNotifications.isEmpty()) {
-                EmptyState(connectionState, onNavigatePairing)
-            } else {
-                Column(modifier = Modifier.fillMaxSize()) {
-                    AnimatedVisibility(visible = searchExpanded) {
+        if (isWideLandscape) {
+            // 12.5" tablet landscape dual-pane layout
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(paddingValues)
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                // Left sidebar: connection status, search, app filter list, clear all
+                Surface(
+                    tonalElevation = 2.dp,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .width(280.dp)
+                        .fillMaxHeight()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(12.dp)
+                    ) {
+                        SidebarConnectionCard(connectionState, onNavigatePairing)
+                        Spacer(Modifier.height(10.dp))
                         OutlinedTextField(
                             value = searchQuery,
                             onValueChange = { searchQuery = it },
-                            placeholder = { Text("搜索联系人、应用或消息内容…") },
+                            placeholder = { Text("搜索消息…") },
                             singleLine = true,
                             leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                             trailingIcon = {
@@ -171,59 +201,69 @@ fun DashboardScreen(
                                     }
                                 }
                             },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 4.dp)
+                            modifier = Modifier.fillMaxWidth()
                         )
-                    }
-
-                    if (availableApps.size > 1) {
-                        LazyRow(
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            "按应用筛选",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
+                        )
+                        LazyColumn(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             item {
-                                FilterChip(
+                                SidebarFilterItem(
+                                    label = "全部通知",
+                                    count = baseNotifications.size,
                                     selected = selectedAppFilter == null,
-                                    onClick = { selectedAppFilter = null },
-                                    label = { Text("全部") }
+                                    iconBitmap = null,
+                                    onClick = { selectedAppFilter = null }
                                 )
                             }
                             items(availableApps, key = { it }) { bundleId ->
                                 val label = AppNameFormatter.format(bundleId, vm.repository)
-                                FilterChip(
+                                val bmp = remember(bundleId, iconVersion) {
+                                    vm.repository.appIconCache.getCachedIcon(bundleId)
+                                }
+                                SidebarFilterItem(
+                                    label = label,
+                                    count = appCounts[bundleId] ?: 0,
                                     selected = selectedAppFilter == bundleId,
+                                    iconBitmap = bmp,
                                     onClick = {
                                         selectedAppFilter = if (selectedAppFilter == bundleId) null else bundleId
-                                    },
-                                    label = { Text(label) }
+                                    }
                                 )
                             }
                         }
-                    }
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 2.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            "共 ${visibleNotifications.size} 条通知（长按可复制正文）",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
-                        )
-                        TextButton(onClick = { vm.clearNotifications() }) {
-                            Text("清空全部")
+                        if (baseNotifications.isNotEmpty()) {
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedButton(
+                                onClick = { vm.clearNotifications() },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Default.DeleteSweep, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("清空全部通知")
+                            }
                         }
                     }
+                }
 
-                    if (visibleNotifications.isEmpty()) {
-                        Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center
-                        ) {
+                // Right main pane: notification feed (centered max width)
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
+                    contentAlignment = Alignment.TopCenter
+                ) {
+                    if (baseNotifications.isEmpty()) {
+                        EmptyState(connectionState, onNavigatePairing)
+                    } else if (visibleNotifications.isEmpty()) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Text(
                                 "没有匹配的通知",
                                 style = MaterialTheme.typography.bodyMedium,
@@ -231,25 +271,251 @@ fun DashboardScreen(
                             )
                         }
                     } else {
-                        LazyColumn(
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .widthIn(max = 760.dp)
+                                .fillMaxWidth()
                         ) {
-                            items(
-                                visibleNotifications,
-                                key = { "${it.isLiveSession}_${it.uid}_${it.receivedAt.toEpochMilli()}_${it.appIdentifier.hashCode()}" }
-                            ) { notif ->
-                                NotificationCard(
-                                    notif = notif,
-                                    showBody = showBody,
-                                    repository = vm.repository,
-                                    onDismissOnIPhone = { uid -> vm.dismissOnIPhone(uid) }
-                                )
+                            Text(
+                                "共 ${visibleNotifications.size} 条通知（点击或长按卡片可复制正文）",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp)
+                            )
+                            LazyColumn(
+                                contentPadding = PaddingValues(bottom = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                items(
+                                    visibleNotifications,
+                                    key = { "${it.isLiveSession}_${it.uid}_${it.receivedAt.toEpochMilli()}_${it.appIdentifier.hashCode()}" }
+                                ) { notif ->
+                                    NotificationCard(
+                                        notif = notif,
+                                        showBody = showBody,
+                                        repository = vm.repository,
+                                        onDismissOnIPhone = { uid -> vm.dismissOnIPhone(uid) }
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
+        } else {
+            // Portrait / compact centered single-column layout
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(paddingValues),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                if (baseNotifications.isEmpty()) {
+                    EmptyState(connectionState, onNavigatePairing)
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .widthIn(max = 720.dp)
+                            .fillMaxWidth()
+                    ) {
+                        AnimatedVisibility(visible = searchExpanded) {
+                            OutlinedTextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                placeholder = { Text("搜索联系人、应用或消息内容…") },
+                                singleLine = true,
+                                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                                trailingIcon = {
+                                    if (searchQuery.isNotEmpty()) {
+                                        IconButton(onClick = { searchQuery = "" }) {
+                                            Icon(Icons.Default.Close, contentDescription = "清空搜索")
+                                        }
+                                    }
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                            )
+                        }
+
+                        if (availableApps.size > 1) {
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                item {
+                                    FilterChip(
+                                        selected = selectedAppFilter == null,
+                                        onClick = { selectedAppFilter = null },
+                                        label = { Text("全部") }
+                                    )
+                                }
+                                items(availableApps, key = { it }) { bundleId ->
+                                    val label = AppNameFormatter.format(bundleId, vm.repository)
+                                    FilterChip(
+                                        selected = selectedAppFilter == bundleId,
+                                        onClick = {
+                                            selectedAppFilter = if (selectedAppFilter == bundleId) null else bundleId
+                                        },
+                                        label = { Text(label) }
+                                    )
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 2.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "共 ${visibleNotifications.size} 条通知（点击可复制正文）",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                            )
+                            TextButton(onClick = { vm.clearNotifications() }) {
+                                Text("清空全部")
+                            }
+                        }
+
+                        if (visibleNotifications.isEmpty()) {
+                            Box(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    "没有匹配的通知",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+                                )
+                            }
+                        } else {
+                            LazyColumn(
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                items(
+                                    visibleNotifications,
+                                    key = { "${it.isLiveSession}_${it.uid}_${it.receivedAt.toEpochMilli()}_${it.appIdentifier.hashCode()}" }
+                                ) { notif ->
+                                    NotificationCard(
+                                        notif = notif,
+                                        showBody = showBody,
+                                        repository = vm.repository,
+                                        onDismissOnIPhone = { uid -> vm.dismissOnIPhone(uid) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SidebarConnectionCard(state: ConnectionState, onClick: () -> Unit) {
+    val (icon, statusText, containerColor) = when (state) {
+        is ConnectionState.ServiceDiscovered -> Triple(
+            Icons.Default.BluetoothConnected,
+            if (state.hasAncs) "iPhone 已连接" else "已连接（无 ANCS）",
+            MaterialTheme.colorScheme.primaryContainer
+        )
+        ConnectionState.Connecting, ConnectionState.Connected -> Triple(
+            Icons.Default.Bluetooth,
+            "正在连接 iPhone…",
+            MaterialTheme.colorScheme.secondaryContainer
+        )
+        else -> Triple(
+            Icons.Default.BluetoothDisabled,
+            "未连接（点击配对）",
+            MaterialTheme.colorScheme.errorContainer
+        )
+    }
+    Surface(
+        color = containerColor,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(10.dp))
+            Text(
+                text = statusText,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Icon(Icons.Default.ChevronRight, contentDescription = null, modifier = Modifier.size(18.dp))
+        }
+    }
+}
+
+@Composable
+private fun SidebarFilterItem(
+    label: String,
+    count: Int,
+    selected: Boolean,
+    iconBitmap: android.graphics.Bitmap?,
+    onClick: () -> Unit
+) {
+    val bgColor = if (selected) {
+        MaterialTheme.colorScheme.secondaryContainer
+    } else {
+        MaterialTheme.colorScheme.surface.copy(alpha = 0f)
+    }
+    Surface(
+        color = bgColor,
+        shape = RoundedCornerShape(10.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (iconBitmap != null) {
+                Image(
+                    bitmap = iconBitmap.asImageBitmap(),
+                    contentDescription = label,
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                )
+            } else {
+                Icon(
+                    Icons.Default.Notifications,
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp),
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                text = count.toString(),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
+            )
         }
     }
 }
@@ -320,6 +586,9 @@ private fun NotificationCard(
     }
     val otpCode = remember(notif.title, notif.subtitle, notif.message, showBody) {
         if (showBody) OtpExtractor.extract(notif.title, notif.subtitle, notif.message) else null
+    }
+    val detectedUrl = remember(notif.title, notif.subtitle, notif.message, showBody) {
+        if (showBody) LinkExtractor.extractFirstUrl(notif.title, notif.subtitle, notif.message) else null
     }
     val canOpenLocalApp = remember(notif.appIdentifier) {
         AppJumpMapper.hasLocalApp(context, notif.appIdentifier)
@@ -422,7 +691,7 @@ private fun NotificationCard(
                 }
 
                 val canDismissRemote = notif.isLiveSession && notif.eventFlags.hasNegativeAction
-                if (otpCode != null || canOpenLocalApp || canDismissRemote || notif.eventFlags.isImportant) {
+                if (otpCode != null || detectedUrl != null || canOpenLocalApp || canDismissRemote || notif.eventFlags.isImportant) {
                     Spacer(Modifier.height(6.dp))
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -439,6 +708,27 @@ private fun NotificationCard(
                                 leadingIcon = {
                                     Icon(
                                         Icons.Default.ContentCopy,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            )
+                        }
+                        if (detectedUrl != null) {
+                            AssistChip(
+                                onClick = {
+                                    val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(detectedUrl)).apply {
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
+                                    runCatching { context.startActivity(browserIntent) }
+                                        .onFailure {
+                                            Toast.makeText(context, "无法打开链接", Toast.LENGTH_SHORT).show()
+                                        }
+                                },
+                                label = { Text("打开链接") },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Default.Link,
                                         contentDescription = null,
                                         modifier = Modifier.size(16.dp)
                                     )

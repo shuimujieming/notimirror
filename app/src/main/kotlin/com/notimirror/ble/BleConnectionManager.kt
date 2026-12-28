@@ -55,6 +55,7 @@ class BleConnectionManager(private val context: Context) {
     @Volatile
     private var gatt: BluetoothGatt? = null
     private var connectedDevice: BluetoothDevice? = null
+    private var isPassiveAutoConnect = false
     private var discoveryStarted = false
     private var mtuFallbackJob: Job? = null
     private var connectTimeoutJob: Job? = null
@@ -221,6 +222,7 @@ class BleConnectionManager(private val context: Context) {
             mtuFallbackJob?.cancel()
             mtuFallbackJob = null
             discoveryStarted = false
+            isPassiveAutoConnect = false
             pendingDesc = pendingDescriptorWrite
             pendingDescriptorWrite = null
             toClose = this.gatt
@@ -234,21 +236,29 @@ class BleConnectionManager(private val context: Context) {
         toClose?.close()
     }
 
-    fun connect(device: BluetoothDevice) {
+    /**
+     * Connects to the iPhone over BLE.
+     *
+     * @param autoConnect When false, performs a fast direct connect with a 35s timeout.
+     *   When true, hands off to the BLE hardware Filter Accept List for ultra-low-power
+     *   passive reconnection when the iPhone returns into range.
+     */
+    fun connect(device: BluetoothDevice, autoConnect: Boolean = false) {
         synchronized(gattLock) {
             val currentState = _connectionState.value
             val sameDevice = connectedDevice?.address == device.address
-            if (this.gatt != null && sameDevice &&
+            val upgradingPassiveToDirect = isPassiveAutoConnect && !autoConnect && currentState is ConnectionState.Connecting
+            if (this.gatt != null && sameDevice && !upgradingPassiveToDirect &&
                 currentState !is ConnectionState.Disconnected &&
                 currentState !is ConnectionState.Error
             ) {
-                Log.d(TAG, "Already connecting/connected to ${device.address} (state=$currentState), skipping duplicate connect")
+                Log.d(TAG, "Already connecting/connected to ${device.address} (state=$currentState, passive=$isPassiveAutoConnect), skipping duplicate connect")
                 return
             }
 
             val oldGatt = this.gatt
             if (oldGatt != null) {
-                Log.d(TAG, "Closing previous GATT instance before connecting to ${device.address}")
+                Log.d(TAG, "Closing previous GATT instance before connecting to ${device.address} (autoConnect=$autoConnect)")
                 connectTimeoutJob?.cancel()
                 connectTimeoutJob = null
                 mtuFallbackJob?.cancel()
@@ -266,22 +276,27 @@ class BleConnectionManager(private val context: Context) {
             }
 
             connectedDevice = device
-            Log.d(TAG, "Connecting to ${device.address}")
+            isPassiveAutoConnect = autoConnect
+            Log.d(TAG, "Connecting to ${device.address} (autoConnect=$autoConnect)")
             _connectionState.value = ConnectionState.Connecting
-            val newGatt = device.connectGatt(context, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
+            val newGatt = device.connectGatt(context, autoConnect, gattCallback, BluetoothDevice.TRANSPORT_LE)
             this.gatt = newGatt
             connectTimeoutJob?.cancel()
-            connectTimeoutJob = scope.launch {
-                delay(CONNECT_TIMEOUT_MS)
-                val timedOut = synchronized(gattLock) {
-                    this@BleConnectionManager.gatt === newGatt &&
-                        _connectionState.value is ConnectionState.Connecting
+            connectTimeoutJob = if (!autoConnect) {
+                scope.launch {
+                    delay(CONNECT_TIMEOUT_MS)
+                    val timedOut = synchronized(gattLock) {
+                        this@BleConnectionManager.gatt === newGatt &&
+                            _connectionState.value is ConnectionState.Connecting
+                    }
+                    if (timedOut) {
+                        Log.w(TAG, "GATT direct connect timed out after ${CONNECT_TIMEOUT_MS / 1000}s — closing and resetting")
+                        closeActiveGattLocked(newGatt)
+                        _connectionState.value = ConnectionState.Disconnected
+                    }
                 }
-                if (timedOut) {
-                    Log.w(TAG, "GATT connect timed out after ${CONNECT_TIMEOUT_MS / 1000}s — closing and resetting")
-                    closeActiveGattLocked(newGatt)
-                    _connectionState.value = ConnectionState.Disconnected
-                }
+            } else {
+                null // Hardware passive autoConnect stays armed at near-zero power until iPhone returns
             }
         }
     }

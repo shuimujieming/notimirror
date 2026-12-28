@@ -58,7 +58,8 @@ class AncsForegroundService : Service() {
     private var reconnectEnabled = true
     private var reconnectJob: Job? = null
     private var reconnectAttempt = 0
-    private val backoffDelaysMs = longArrayOf(3_000L, 5_000L, 10_000L, 15_000L)
+    private var inPassiveWaitMode = false
+    private val fastRetryDelaysMs = longArrayOf(3_000L, 5_000L)
 
     private val bluetoothStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -112,11 +113,13 @@ class AncsForegroundService : Service() {
             ACTION_CONNECT -> {
                 cancelPendingReconnect()
                 reconnectEnabled = true
+                reconnectAttempt = 0
+                inPassiveWaitMode = false
                 val address = intent.getStringExtra(EXTRA_DEVICE_ADDRESS)
                 if (address != null) {
                     targetAddress = address
                     scope.launch { settings.setLastDeviceAddress(address) }
-                    reconnectToAddress(address)
+                    reconnectToAddress(address, autoConnect = false)
                 } else {
                     scanAndConnect()
                 }
@@ -142,17 +145,18 @@ class AncsForegroundService : Service() {
         super.onDestroy()
     }
 
-    private fun reconnectToAddress(address: String) {
+    private fun reconnectToAddress(address: String, autoConnect: Boolean = false) {
         scope.launch {
             @Suppress("MissingPermission")
             val adapter = (getSystemService(BLUETOOTH_SERVICE) as BluetoothManager).adapter
             if (adapter == null || !adapter.isEnabled) {
                 Log.d(TAG, "Bluetooth adapter disabled, deferring reconnect")
-                updateNotification("Bluetooth off")
+                updateNotification("蓝牙已关闭")
                 return@launch
             }
+            inPassiveWaitMode = autoConnect
             val device = adapter.getRemoteDevice(address)
-            connectionManager.connect(device)
+            connectionManager.connect(device, autoConnect = autoConnect)
         }
     }
 
@@ -182,6 +186,7 @@ class AncsForegroundService : Service() {
             when (state) {
                 is ConnectionState.ServiceDiscovered -> {
                     reconnectAttempt = 0
+                    inPassiveWaitMode = false
                     cancelPendingReconnect()
                     updateNotification(if (state.hasAncs) "iPhone 已连接" else "已连接（未检测到 ANCS）")
                 }
@@ -192,7 +197,9 @@ class AncsForegroundService : Service() {
                 }
                 ConnectionState.Connecting -> {
                     cancelPendingReconnect()
-                    updateNotification("正在连接 iPhone…")
+                    updateNotification(
+                        if (inPassiveWaitMode) "等待 iPhone 回到附近（低功耗待机）" else "正在连接 iPhone…"
+                    )
                 }
                 ConnectionState.Connected -> {
                     cancelPendingReconnect()
@@ -221,11 +228,18 @@ class AncsForegroundService : Service() {
         reconnectJob = scope.launch {
             val autoReconnect = settings.autoReconnect.first()
             if (!autoReconnect) return@launch
-            val delayMs = backoffDelaysMs[reconnectAttempt.coerceAtMost(backoffDelaysMs.lastIndex)]
-            reconnectAttempt++
-            Log.d(TAG, "Auto-reconnecting in ${delayMs / 1000}s (attempt $reconnectAttempt)…")
-            delay(delayMs)
-            reconnectToAddress(address)
+            if (reconnectAttempt < fastRetryDelaysMs.size) {
+                val delayMs = fastRetryDelaysMs[reconnectAttempt]
+                reconnectAttempt++
+                Log.d(TAG, "Fast direct reconnect in ${delayMs / 1000}s (attempt $reconnectAttempt)…")
+                delay(delayMs)
+                reconnectToAddress(address, autoConnect = false)
+            } else {
+                reconnectAttempt++
+                Log.d(TAG, "iPhone appears out of range — switching to low-power hardware autoConnect")
+                delay(2_000L)
+                reconnectToAddress(address, autoConnect = true)
+            }
         }
     }
 

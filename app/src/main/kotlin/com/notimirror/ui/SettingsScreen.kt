@@ -90,12 +90,19 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
             )
         }
     ) { padding ->
-        LazyColumn(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding),
-            contentPadding = PaddingValues(vertical = 8.dp)
+            contentAlignment = Alignment.TopCenter
         ) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .widthIn(max = 760.dp)
+                    .fillMaxWidth(),
+                contentPadding = PaddingValues(vertical = 8.dp)
+            ) {
             item { SectionHeader("显示与悬浮横幅") }
 
             item {
@@ -419,6 +426,7 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
                         Icon(Icons.Default.Info, contentDescription = null)
                     }
                 )
+            }
             }
         }
     }
