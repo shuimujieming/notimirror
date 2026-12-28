@@ -30,11 +30,14 @@ class BleScanner(private val bluetoothAdapter: BluetoothAdapter) {
      */
     @SuppressLint("MissingPermission")
     fun scanForAncsDevices(): Flow<ScanEvent> = callbackFlow {
-        val scanner: BluetoothLeScanner = bluetoothAdapter.bluetoothLeScanner
-            ?: run {
-                close(IllegalStateException("BLE not available"))
-                return@callbackFlow
-            }
+        val scanner: BluetoothLeScanner? = if (bluetoothAdapter.isEnabled) {
+            bluetoothAdapter.bluetoothLeScanner
+        } else null
+        if (scanner == null) {
+            trySend(ScanEvent.ScanFailed(-1))
+            close()
+            return@callbackFlow
+        }
 
         val filter = ScanFilter.Builder()
             .setServiceUuid(ParcelUuid(AncsUuids.SERVICE))
@@ -59,10 +62,17 @@ class BleScanner(private val bluetoothAdapter: BluetoothAdapter) {
             }
         }
 
-        scanner.startScan(listOf(filter), settings, callback)
+        val started = runCatching {
+            scanner.startScan(listOf(filter), settings, callback)
+        }.isSuccess
+        if (!started) {
+            trySend(ScanEvent.ScanFailed(-1))
+            close()
+            return@callbackFlow
+        }
 
         awaitClose {
-            scanner.stopScan(callback)
+            runCatching { scanner.stopScan(callback) }
         }
     }
 
@@ -72,11 +82,14 @@ class BleScanner(private val bluetoothAdapter: BluetoothAdapter) {
      */
     @SuppressLint("MissingPermission")
     fun scanForAllDevices(): Flow<ScanEvent> = callbackFlow {
-        val scanner: BluetoothLeScanner = bluetoothAdapter.bluetoothLeScanner
-            ?: run {
-                close(IllegalStateException("BLE not available"))
-                return@callbackFlow
-            }
+        val scanner: BluetoothLeScanner? = if (bluetoothAdapter.isEnabled) {
+            bluetoothAdapter.bluetoothLeScanner
+        } else null
+        if (scanner == null) {
+            trySend(ScanEvent.ScanFailed(-1))
+            close()
+            return@callbackFlow
+        }
 
         val settings = ScanSettings.Builder()
             .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
@@ -100,10 +113,17 @@ class BleScanner(private val bluetoothAdapter: BluetoothAdapter) {
             }
         }
 
-        scanner.startScan(null, settings, callback)
+        val started = runCatching {
+            scanner.startScan(null, settings, callback)
+        }.isSuccess
+        if (!started) {
+            trySend(ScanEvent.ScanFailed(-1))
+            close()
+            return@callbackFlow
+        }
 
         awaitClose {
-            scanner.stopScan(callback)
+            runCatching { scanner.stopScan(callback) }
         }
     }
 }

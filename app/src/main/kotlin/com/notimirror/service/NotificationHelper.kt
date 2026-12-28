@@ -82,7 +82,7 @@ class NotificationHelper(private val context: Context) {
                 "iPhone 通知",
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "All mirrored notifications from your iPhone"
+                description = "同步来自 iPhone 的所有应用通知"
                 group = CHANNEL_GROUP_ID
                 enableVibration(true)
                 setShowBadge(true)
@@ -103,7 +103,7 @@ class NotificationHelper(private val context: Context) {
                 "iPhone 通知栏记录（静音）",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Keeps mirrored iPhone notifications in the shade when floating banner is active"
+                description = "启用顶部悬浮横幅时，在通知栏静音保留历史消息"
                 group = CHANNEL_GROUP_ID
                 enableVibration(false)
                 setSound(null, null)
@@ -189,7 +189,7 @@ class NotificationHelper(private val context: Context) {
             AppJumpMapper.resolveLaunchIntent(context, notification.appIdentifier)
         } else null
         val intent = targetIntent ?: Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
 
         val pendingIntent = PendingIntent.getActivity(
@@ -402,7 +402,7 @@ class NotificationHelper(private val context: Context) {
 
         // Open app when notification is tapped
         val contentIntent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
         val contentPendingIntent = PendingIntent.getActivity(
             context,
@@ -507,7 +507,7 @@ class NotificationHelper(private val context: Context) {
 
         // Open app when notification is tapped
         val contentIntent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
         val contentPendingIntent = PendingIntent.getActivity(
             context,

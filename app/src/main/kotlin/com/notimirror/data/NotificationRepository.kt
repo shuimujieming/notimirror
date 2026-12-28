@@ -541,7 +541,7 @@ class NotificationRepository(
         val callerName = when {
             notification.title.isNotBlank() -> notification.title
             notification.subtitle.isNotBlank() -> notification.subtitle
-            else -> "Unknown Caller"
+            else -> "未知来电"
         }
 
         val phoneNumber = when {

@@ -32,6 +32,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
@@ -102,14 +103,35 @@ class AncsForegroundService : Service() {
         )
         observeConnectionState()
 
-        // Load last connected device from settings
+        // Load last connected device from settings and recover if service started while disconnected
         scope.launch {
-            targetAddress = settings.lastDeviceAddress.first()
+            val saved = settings.lastDeviceAddress.first()
+            if (targetAddress == null && saved != null) {
+                targetAddress = saved
+                if (reconnectEnabled && connectionManager.connectionState.value is ConnectionState.Disconnected) {
+                    maybeReconnect()
+                }
+            }
         }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
+            null -> {
+                // System restarted this START_STICKY service after process eviction
+                reconnectEnabled = true
+                scope.launch {
+                    val address = targetAddress ?: settings.lastDeviceAddress.first()
+                    val autoReconnect = settings.autoReconnect.first()
+                    if (address != null && autoReconnect &&
+                        connectionManager.connectionState.value is ConnectionState.Disconnected
+                    ) {
+                        targetAddress = address
+                        reconnectAttempt = 0
+                        reconnectToAddress(address, autoConnect = false)
+                    }
+                }
+            }
             ACTION_CONNECT -> {
                 cancelPendingReconnect()
                 reconnectEnabled = true
@@ -170,7 +192,11 @@ class AncsForegroundService : Service() {
             updateNotification("正在搜索 iPhone…")
             val event = bleScanner.scanForAncsDevices()
                 .filterIsInstance<ScanEvent.DeviceFound>()
-                .first()
+                .firstOrNull()
+                ?: run {
+                    updateNotification("蓝牙未开启或未发现 iPhone")
+                    return@launch
+                }
 
             val device = event.result.device
             targetAddress = device.address
@@ -221,7 +247,7 @@ class AncsForegroundService : Service() {
 
         val adapter = (getSystemService(BLUETOOTH_SERVICE) as BluetoothManager).adapter
         if (adapter == null || !adapter.isEnabled) {
-            updateNotification("Bluetooth off")
+            updateNotification("蓝牙已关闭")
             return
         }
 

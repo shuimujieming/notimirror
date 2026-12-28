@@ -66,7 +66,8 @@ data class BannerPayload(
     val durationMs: Long = DEFAULT_BANNER_DISPLAY_MS,
     val bannerStyleMode: String = "video_game_capsule",
     val openTargetAppOnTap: Boolean = true,
-    val autoCopyOtp: Boolean = true
+    val autoCopyOtp: Boolean = true,
+    val mergedUids: Set<Int> = setOf(uid)
 )
 
 /**
@@ -162,7 +163,21 @@ class FloatingBannerManager(private val context: Context) {
 
     fun dismissIfMatches(uid: Int) {
         mainHandler.post {
-            pendingQueue.removeAll { it.uid == uid }
+            val iterator = pendingQueue.iterator()
+            val updatedQueue = ArrayDeque<BannerPayload>()
+            while (iterator.hasNext()) {
+                val queued = iterator.next()
+                if (uid in queued.mergedUids) {
+                    val remaining = queued.mergedUids - uid
+                    if (remaining.isNotEmpty()) {
+                        updatedQueue.addLast(queued.copy(mergedUids = remaining))
+                    }
+                } else {
+                    updatedQueue.addLast(queued)
+                }
+            }
+            pendingQueue.clear()
+            pendingQueue.addAll(updatedQueue)
             if (currentMergedUids.remove(uid) && currentMergedUids.isEmpty() && currentView != null) {
                 dismissCurrent(animate = true)
             }
@@ -182,9 +197,14 @@ class FloatingBannerManager(private val context: Context) {
 
         if (payload.onlyUpdateIfVisible && !isSameUid) {
             // Also refresh queued item in-place if its icon/name arrived while waiting
-            val qIndex = pendingQueue.indexOfFirst { it.uid == payload.uid }
+            val qIndex = pendingQueue.indexOfFirst { payload.uid in it.mergedUids }
             if (qIndex >= 0) {
-                pendingQueue[qIndex] = payload.copy(silent = pendingQueue[qIndex].silent)
+                val prev = pendingQueue[qIndex]
+                pendingQueue[qIndex] = prev.copy(
+                    appName = payload.appName,
+                    icon = payload.icon ?: prev.icon,
+                    otpCode = payload.otpCode ?: prev.otpCode
+                )
             }
             return
         }
@@ -244,7 +264,8 @@ class FloatingBannerManager(private val context: Context) {
                     uid = payload.uid,
                     message = combinedLines,
                     otpCode = payload.otpCode ?: prev.otpCode,
-                    icon = payload.icon ?: prev.icon
+                    icon = payload.icon ?: prev.icon,
+                    mergedUids = prev.mergedUids + payload.uid
                 )
             } else {
                 while (pendingQueue.size >= MAX_QUEUED_BANNERS) {
@@ -294,6 +315,7 @@ class FloatingBannerManager(private val context: Context) {
 
         // If screen is off or Total Silence DND is enabled, skip drawing overlay view
         if (!screenOn || isTotalSilenceActive()) {
+            removeCurrentViewImmediate(clearItem = true)
             pendingQueue.clear()
             return
         }
@@ -677,7 +699,7 @@ class FloatingBannerManager(private val context: Context) {
         if (pendingQueue.isEmpty()) return
         val next = pendingQueue.removeFirst()
         currentMergedUids.clear()
-        currentMergedUids.add(next.uid)
+        currentMergedUids.addAll(next.mergedUids)
         currentMergedLines.clear()
         next.message.lines().filter { it.isNotBlank() }.takeLast(MAX_MERGED_LINES).forEach {
             currentMergedLines.add(it)
@@ -762,21 +784,35 @@ class FloatingBannerManager(private val context: Context) {
         return runCatching {
             val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager ?: return null
             val now = System.currentTimeMillis()
-            val events = usm.queryEvents(now - 1_800_000L, now)
-            val event = UsageEvents.Event()
-            var latestPkg: String? = null
-            var latestClass: String? = null
-            var latestTs = 0L
-            while (events.hasNextEvent()) {
-                events.getNextEvent(event)
-                if (event.eventType == UsageEvents.Event.ACTIVITY_RESUMED && event.timeStamp >= latestTs) {
-                    latestTs = event.timeStamp
-                    latestPkg = event.packageName
-                    latestClass = event.className.orEmpty()
-                }
-            }
-            if (latestPkg != null) latestPkg to latestClass.orEmpty() else null
+            // Fast 30-min scan first; fall back to 12-hour scan for long movies/shows without app switches
+            queryLatestResumedActivity(usm, now - 1_800_000L, now)
+                ?: queryLatestResumedActivity(usm, now - 43_200_000L, now)
+                ?: usm.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, now - 86_400_000L, now)
+                    ?.filter { it.lastTimeUsed > 0L && !it.packageName.isNullOrBlank() }
+                    ?.maxByOrNull { it.lastTimeUsed }
+                    ?.let { it.packageName to "" }
         }.getOrNull()
+    }
+
+    private fun queryLatestResumedActivity(
+        usm: UsageStatsManager,
+        startMs: Long,
+        endMs: Long
+    ): Pair<String, String>? {
+        val events = usm.queryEvents(startMs, endMs)
+        val event = UsageEvents.Event()
+        var latestPkg: String? = null
+        var latestClass: String? = null
+        var latestTs = 0L
+        while (events.hasNextEvent()) {
+            events.getNextEvent(event)
+            if (event.eventType == UsageEvents.Event.ACTIVITY_RESUMED && event.timeStamp >= latestTs) {
+                latestTs = event.timeStamp
+                latestPkg = event.packageName
+                latestClass = event.className.orEmpty()
+            }
+        }
+        return if (latestPkg != null) latestPkg to latestClass.orEmpty() else null
     }
 
     private fun isDoNotDisturbActive(): Boolean {

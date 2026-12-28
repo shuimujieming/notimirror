@@ -22,7 +22,7 @@ object AppJumpMapper {
         "com.ss.iphone.ugc.Aweme" to listOf("com.ss.android.ugc.aweme"),
         "com.ss.iphone.ugc.aweme.lite" to listOf("com.ss.android.ugc.aweme.lite"),
         "com.xingin.discover" to listOf("com.xingin.xhs"),
-        "tv.danmaku.bilianime" to listOf("tv.danmaku.bili"),
+        "tv.danmaku.bilianime" to listOf("tv.danmaku.bilibilihd", "tv.danmaku.bili"),
         "com.sina.weibo" to listOf("com.sina.weibo"),
         "com.alipay.iphoneclient" to listOf("com.eg.android.AlipayGphone"),
         "com.taobao.taobao4iphone" to listOf("com.taobao.taobao"),

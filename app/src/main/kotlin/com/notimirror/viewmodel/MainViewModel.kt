@@ -12,6 +12,7 @@ import com.notimirror.data.AppSettings
 import com.notimirror.data.IPhoneNotification
 import com.notimirror.data.NotificationRepository
 import com.notimirror.di.AppContainer
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -95,16 +96,22 @@ class MainViewModel(
         _scanResults.update { emptyList() }
         _isScanning.update { true }
         scanJob = viewModelScope.launch {
-            bleScanner.scanForAllDevices().collect { event ->
-                when (event) {
-                    is ScanEvent.DeviceFound -> {
-                        _scanResults.update { current ->
-                            val existing = current.indexOfFirst { it.device.address == event.result.device.address }
-                            if (existing >= 0) current else current + event.result
+            try {
+                bleScanner.scanForAllDevices().collect { event ->
+                    when (event) {
+                        is ScanEvent.DeviceFound -> {
+                            _scanResults.update { current ->
+                                val existing = current.indexOfFirst { it.device.address == event.result.device.address }
+                                if (existing >= 0) current else current + event.result
+                            }
                         }
+                        is ScanEvent.ScanFailed -> _isScanning.update { false }
                     }
-                    is ScanEvent.ScanFailed -> _isScanning.update { false }
                 }
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+            } finally {
+                _isScanning.update { false }
             }
         }
     }

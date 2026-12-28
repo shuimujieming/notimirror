@@ -35,8 +35,12 @@
     <!-- Android Auto support -->
     <uses-feature android:name="android.hardware.type.automotive" android:required="false" />
 
-    <!-- Package visibility for direct jump from mirrored notifications to matching local tablet apps -->
+    <!-- Package visibility for direct jump and accurate foreground game/video category detection -->
     <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
         <package android:name="com.tencent.mm" />
         <package android:name="com.tencent.mobileqq" />
         <package android:name="com.tencent.tim" />
@@ -47,6 +51,7 @@
         <package android:name="com.ss.android.ugc.aweme.lite" />
         <package android:name="com.xingin.xhs" />
         <package android:name="tv.danmaku.bili" />
+        <package android:name="tv.danmaku.bilibilihd" />
         <package android:name="com.sina.weibo" />
         <package android:name="com.eg.android.AlipayGphone" />
         <package android:name="com.taobao.taobao" />
