@@ -47,8 +47,8 @@ class AppSettings(private val context: Context) {
     val onboardingDone: Flow<Boolean> = context.dataStore.data.map { it[Keys.ONBOARDING_DONE] ?: false }
     val showAndroidNotifications: Flow<Boolean> = context.dataStore.data.map { it[Keys.SHOW_ANDROID_NOTIFICATIONS] ?: true }
     val floatingBannerEnabled: Flow<Boolean> = context.dataStore.data.map { it[Keys.FLOATING_BANNER_ENABLED] ?: true }
-    /** "card" | "landscape_capsule" | "capsule" */
-    val bannerStyleMode: Flow<String> = context.dataStore.data.map { it[Keys.BANNER_STYLE_MODE] ?: "landscape_capsule" }
+    /** "video_game_capsule" | "card" | "landscape_capsule" | "capsule" */
+    val bannerStyleMode: Flow<String> = context.dataStore.data.map { it[Keys.BANNER_STYLE_MODE] ?: "video_game_capsule" }
     val bannerDurationSec: Flow<Int> = context.dataStore.data.map { (it[Keys.BANNER_DURATION_SEC] ?: 5).coerceIn(2, 12) }
     val bannerSoundEnabled: Flow<Boolean> = context.dataStore.data.map { it[Keys.BANNER_SOUND_ENABLED] ?: true }
     val syncDismissToIPhone: Flow<Boolean> = context.dataStore.data.map { it[Keys.SYNC_DISMISS_TO_IPHONE] ?: true }

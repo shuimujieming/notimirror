@@ -124,15 +124,18 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
                     ListItem(
                         headlineContent = { Text("横幅样式") },
                         supportingContent = {
-                            Row(
+                            LazyRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier.padding(top = 6.dp)
                             ) {
-                                listOf(
-                                    "landscape_capsule" to "横屏胶囊",
-                                    "card" to "标准卡片",
-                                    "capsule" to "始终胶囊"
-                                ).forEach { (mode, label) ->
+                                items(
+                                    listOf(
+                                        "video_game_capsule" to "视频/游戏胶囊",
+                                        "card" to "标准卡片",
+                                        "landscape_capsule" to "全部横屏胶囊",
+                                        "capsule" to "始终胶囊"
+                                    )
+                                ) { (mode, label) ->
                                     FilterChip(
                                         selected = bannerStyleMode == mode,
                                         onClick = { vm.setBannerStyleMode(mode) },
@@ -222,8 +225,8 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
             item {
                 ToggleRow(
                     icon = Icons.Default.DoneAll,
-                    title = "划掉横幅同步清除 iPhone 通知",
-                    subtitle = "手动上滑或左右滑关闭横幅时，自动清除 iPhone 锁屏上对应的通知（超时自动消失不影响）",
+                    title = "划掉横幅或通知栏同步清 iPhone",
+                    subtitle = "手动划掉悬浮横幅或下拉通知栏消息时，同步清除 iPhone 锁屏通知（自动消失不清）",
                     checked = syncDismissToIPhone,
                     onToggle = { vm.setSyncDismissToIPhone(it) }
                 )

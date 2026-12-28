@@ -59,7 +59,7 @@ data class BannerPayload(
     val silent: Boolean = false,
     val onlyUpdateIfVisible: Boolean = false,
     val durationMs: Long = DEFAULT_BANNER_DISPLAY_MS,
-    val bannerStyleMode: String = "landscape_capsule",
+    val bannerStyleMode: String = "video_game_capsule",
     val openTargetAppOnTap: Boolean = true,
     val autoCopyOtp: Boolean = true
 )
@@ -238,8 +238,12 @@ class FloatingBannerManager(private val context: Context) {
         val isDark = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
         val isLandscape = context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-        val useCapsule = item.bannerStyleMode == "capsule" ||
-            (item.bannerStyleMode == "landscape_capsule" && isLandscape)
+        val useCapsule = when (item.bannerStyleMode) {
+            "capsule" -> true
+            "landscape_capsule" -> isLandscape
+            "video_game_capsule" -> isInVideoOrGameMode(isLandscape)
+            else -> false
+        }
 
         val cardBgColor = if (isDark) Color.parseColor("#F224262B") else Color.parseColor("#F8FFFFFF")
         val cardBorderColor = if (isDark) Color.parseColor("#2AFFFFFF") else Color.parseColor("#18000000")
@@ -474,12 +478,16 @@ class FloatingBannerManager(private val context: Context) {
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     val dx = event.rawX - downX
                     val dy = event.rawY - downY
-                    if (!dragging && abs(dx) < dp(10) && abs(dy) < dp(10)) {
+                    val isTap = event.actionMasked == MotionEvent.ACTION_UP &&
+                        !dragging && abs(dx) < dp(10) && abs(dy) < dp(10)
+                    val isSwipeDismiss = dy < -dp(18) || abs(dx) > dp(44)
+                    if (isTap) {
                         dismissCurrent(animate = false)
                         openTargetOrFallback(item)
-                    } else if (dy < -dp(32) || abs(dx) > dp(72)) {
+                    } else if (isSwipeDismiss) {
                         val swipedUids = currentMergedUids.toSet()
-                        val slideX = if (abs(dx) > dp(72)) {
+                        Log.d(TAG, "Banner swiped away by user, uids=$swipedUids")
+                        val slideX = if (abs(dx) > dp(44)) {
                             if (dx > 0) bannerWidthPx.toFloat() else -bannerWidthPx.toFloat()
                         } else 0f
                         dismissCurrent(animate = true, slideX = slideX)
@@ -620,6 +628,26 @@ class FloatingBannerManager(private val context: Context) {
             currentMergedLines.clear()
         }
         runCatching { windowManager.removeViewImmediate(view) }
+    }
+
+    /**
+     * Detects gaming (Xiaomi HyperOS Game Turbo) or landscape video playback so mini capsule
+     * activates only during media/gaming rather than all landscape apps.
+     */
+    private fun isInVideoOrGameMode(isLandscape: Boolean): Boolean {
+        val isGameBoosting = runCatching {
+            Settings.Secure.getInt(context.contentResolver, "gb_boosting", 0) == 1
+        }.getOrDefault(false)
+        if (isGameBoosting) return true
+
+        if (isLandscape) {
+            val isMediaPlaying = runCatching {
+                val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                am?.isMusicActive == true
+            }.getOrDefault(false)
+            if (isMediaPlaying) return true
+        }
+        return false
     }
 
     private fun isDoNotDisturbActive(): Boolean {

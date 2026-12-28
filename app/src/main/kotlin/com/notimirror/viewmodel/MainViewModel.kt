@@ -56,7 +56,7 @@ class MainViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
 
     val bannerStyleMode: StateFlow<String> = settings.bannerStyleMode
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "landscape_capsule")
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "video_game_capsule")
 
     val bannerDurationSec: StateFlow<Int> = settings.bannerDurationSec
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 5)

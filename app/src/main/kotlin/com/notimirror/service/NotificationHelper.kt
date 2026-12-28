@@ -48,6 +48,9 @@ class NotificationHelper(private val context: Context) {
         // One-tap OTP copy action
         const val ACTION_COPY_OTP = "com.notimirror.ACTION_COPY_OTP"
         const val EXTRA_OTP_CODE = "otp_code"
+
+        // Sync shade swipe-dismiss back to iPhone
+        const val ACTION_DISMISS_REMOTE = "com.notimirror.ACTION_DISMISS_REMOTE"
     }
 
     private val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -162,7 +165,8 @@ class NotificationHelper(private val context: Context) {
         shadeOnlySilent: Boolean = false,
         showBody: Boolean = true,
         otpCode: String? = null,
-        openTargetAppOnTap: Boolean = true
+        openTargetAppOnTap: Boolean = true,
+        syncDismissToIPhone: Boolean = true
     ) {
         // Check if we have permission to post notifications
         if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) {
@@ -318,6 +322,21 @@ class NotificationHelper(private val context: Context) {
         }
         if (silentUpdate) {
             builder.setOnlyAlertOnce(true)
+        }
+
+        // When user swipes away this notification from Android shade, sync-dismiss it on iPhone too
+        if (syncDismissToIPhone && notification.isLiveSession && notification.eventFlags.hasNegativeAction) {
+            val dismissIntent = Intent(context, DismissRemoteReceiver::class.java).apply {
+                action = ACTION_DISMISS_REMOTE
+                putExtra(EXTRA_NOTIFICATION_UID, notification.uid)
+            }
+            val dismissPendingIntent = PendingIntent.getBroadcast(
+                context,
+                notification.uid * 5 + 2,
+                dismissIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            builder.setDeleteIntent(dismissPendingIntent)
         }
 
         // Add one-tap OTP copy button directly in the notification shade
@@ -715,5 +734,15 @@ class OtpCopyReceiver : BroadcastReceiver() {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         cm?.setPrimaryClip(ClipData.newPlainText("验证码", otpCode))
         Toast.makeText(context, "已复制验证码：$otpCode", Toast.LENGTH_SHORT).show()
+    }
+}
+
+class DismissRemoteReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action != NotificationHelper.ACTION_DISMISS_REMOTE) return
+        val uid = intent.getIntExtra(NotificationHelper.EXTRA_NOTIFICATION_UID, -1)
+        if (uid < 0) return
+        val app = context.applicationContext as? com.notimirror.NotiMirrorApp
+        app?.container?.repository?.dismissOnIPhone(uid)
     }
 }

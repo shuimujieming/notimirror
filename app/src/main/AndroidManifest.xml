@@ -115,6 +115,15 @@
             </intent-filter>
         </receiver>
 
+        <!-- Receiver to sync Android notification shade swipe-dismiss back to iPhone -->
+        <receiver
+            android:name=".service.DismissRemoteReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.notimirror.ACTION_DISMISS_REMOTE" />
+            </intent-filter>
+        </receiver>
+
         <!-- Boot receiver for auto-start after device unlock -->
         <receiver
             android:name=".receiver.BootReceiver"

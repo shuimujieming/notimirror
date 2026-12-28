@@ -45,7 +45,7 @@ class NotificationRepository(
     @Volatile
     private var floatingBannerEnabled = true
     @Volatile
-    private var bannerStyleMode = "landscape_capsule"
+    private var bannerStyleMode = "video_game_capsule"
     @Volatile
     private var bannerDurationSec = 5
     @Volatile
@@ -318,7 +318,8 @@ class NotificationRepository(
                     shadeOnlySilent = useFloatingBanner,
                     showBody = showBody,
                     otpCode = otpCode,
-                    openTargetAppOnTap = openTargetAppOnTap
+                    openTargetAppOnTap = openTargetAppOnTap,
+                    syncDismissToIPhone = syncDismissToIPhone
                 )
             }
         }
@@ -351,7 +352,8 @@ class NotificationRepository(
                             shadeOnlySilent = bannerActive,
                             showBody = showBody,
                             otpCode = otpCode,
-                            openTargetAppOnTap = openTargetAppOnTap
+                            openTargetAppOnTap = openTargetAppOnTap,
+                            syncDismissToIPhone = syncDismissToIPhone
                         )
                     }
                 }
@@ -520,7 +522,8 @@ class NotificationRepository(
                         shadeOnlySilent = bannerActive,
                         showBody = showBody,
                         otpCode = latestOtp,
-                        openTargetAppOnTap = openTargetAppOnTap
+                        openTargetAppOnTap = openTargetAppOnTap,
+                        syncDismissToIPhone = syncDismissToIPhone
                     )
                 }
         }
