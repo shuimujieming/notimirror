@@ -8,13 +8,17 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
@@ -24,8 +28,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.notimirror.BuildConfig
-import com.notimirror.viewmodel.MainViewModel
 import com.notimirror.utils.AppNameFormatter
+import com.notimirror.viewmodel.MainViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -36,11 +40,19 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
     val autoReconnect by vm.autoReconnect.collectAsState()
     val showAndroidNotifications by vm.showAndroidNotifications.collectAsState()
     val floatingBannerEnabled by vm.floatingBannerEnabled.collectAsState()
+    val bannerDurationSec by vm.bannerDurationSec.collectAsState()
+    val bannerSoundEnabled by vm.bannerSoundEnabled.collectAsState()
+    val autoCopyOtp by vm.autoCopyOtp.collectAsState()
+    val openTargetAppOnTap by vm.openTargetAppOnTap.collectAsState()
+    val blockedKeywords by vm.blockedKeywords.collectAsState()
     val verboseDebugLogging by vm.verboseDebugLogging.collectAsState()
     val filteredApps by vm.filteredApps.collectAsState()
     val notifications by vm.notifications.collectAsState()
     val appDisplayNames by vm.repository.appDisplayNames.collectAsState()
     val iconVersion by vm.repository.appIconCache.iconVersion.collectAsState()
+
+    var newKeyword by remember { mutableStateOf("") }
+
     val lifecycleOwner = LocalLifecycleOwner.current
     var hasOverlayPermission by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
     DisposableEffect(lifecycleOwner) {
@@ -53,8 +65,7 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    // Include seen notifications, cached iOS apps, and currently filtered apps so filtered apps
-    // never vanish from Settings after clearing notifications or restarting the app.
+    // Include seen notifications, cached iOS apps, and currently filtered apps
     val knownApps = remember(notifications, filteredApps, appDisplayNames) {
         (notifications.map { it.appIdentifier } + filteredApps + appDisplayNames.keys)
             .filter { it.isNotBlank() }
@@ -80,17 +91,7 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
                 .padding(padding),
             contentPadding = PaddingValues(vertical = 8.dp)
         ) {
-            item { SectionHeader("显示与通知") }
-
-            item {
-                ToggleRow(
-                    icon = Icons.Default.Visibility,
-                    title = "显示消息正文",
-                    subtitle = "关闭后悬浮横幅、通知栏与列表均隐藏正文内容",
-                    checked = showBody,
-                    onToggle = { vm.setShowBody(it) }
-                )
-            }
+            item { SectionHeader("显示与悬浮横幅") }
 
             item {
                 ToggleRow(
@@ -118,13 +119,54 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
 
             if (hasOverlayPermission && floatingBannerEnabled) {
                 item {
+                    ToggleRow(
+                        icon = Icons.AutoMirrored.Filled.VolumeUp,
+                        title = "悬浮横幅提示音与震动",
+                        subtitle = "关闭后仅静默弹出横幅（看视频/网课不打断）",
+                        checked = bannerSoundEnabled,
+                        onToggle = { vm.setBannerSoundEnabled(it) }
+                    )
+                }
+
+                item {
+                    ListItem(
+                        headlineContent = { Text("横幅停留时长") },
+                        supportingContent = {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(top = 6.dp)
+                            ) {
+                                listOf(3, 5, 8).forEach { sec ->
+                                    FilterChip(
+                                        selected = bannerDurationSec == sec,
+                                        onClick = { vm.setBannerDurationSec(sec) },
+                                        label = { Text("${sec} 秒") }
+                                    )
+                                }
+                            }
+                        },
+                        leadingContent = { Icon(Icons.Default.Timer, contentDescription = null) }
+                    )
+                }
+
+                item {
                     ListItem(
                         headlineContent = { Text("测试悬浮横幅效果") },
-                        supportingContent = { Text("点击预览原版 iOS 图标顶部横幅弹窗") },
+                        supportingContent = { Text("点击预览原版 iOS 图标、验证码复制与横幅样式") },
                         leadingContent = { Icon(Icons.Default.NotificationsActive, contentDescription = null) },
                         modifier = Modifier.clickable { vm.testFloatingBanner() }
                     )
                 }
+            }
+
+            item {
+                ToggleRow(
+                    icon = Icons.Default.Visibility,
+                    title = "显示消息正文",
+                    subtitle = "关闭后悬浮横幅、通知栏与列表均隐藏正文内容",
+                    checked = showBody,
+                    onToggle = { vm.setShowBody(it) }
+                )
             }
 
             item {
@@ -148,6 +190,29 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
             }
 
             item { HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp)) }
+            item { SectionHeader("智能增强") }
+
+            item {
+                ToggleRow(
+                    icon = Icons.Default.ContentCopy,
+                    title = "验证码自动复制",
+                    subtitle = "识别到短信/应用验证码时自动写入平板剪贴板，并在横幅显示一键复制按钮",
+                    checked = autoCopyOtp,
+                    onToggle = { vm.setAutoCopyOtp(it) }
+                )
+            }
+
+            item {
+                ToggleRow(
+                    icon = Icons.AutoMirrored.Filled.OpenInNew,
+                    title = "点击通知直跳平板对应应用",
+                    subtitle = "若平板已安装微信、QQ、B站、京东等同名软件，点击横幅或通知直接打开",
+                    checked = openTargetAppOnTap,
+                    onToggle = { vm.setOpenTargetAppOnTap(it) }
+                )
+            }
+
+            item { HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp)) }
             item { SectionHeader("蓝牙连接") }
 
             item {
@@ -158,6 +223,62 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
                     checked = autoReconnect,
                     onToggle = { vm.setAutoReconnect(it) }
                 )
+            }
+
+            item { HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp)) }
+            item { SectionHeader("关键词屏蔽") }
+
+            item {
+                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                    Text(
+                        "包含以下任意关键词的通知将自动隐藏（不区分大小写）",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        OutlinedTextField(
+                            value = newKeyword,
+                            onValueChange = { newKeyword = it },
+                            placeholder = { Text("例如：广告、直播中、推荐") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Button(
+                            onClick = {
+                                if (newKeyword.isNotBlank()) {
+                                    vm.addBlockedKeyword(newKeyword)
+                                    newKeyword = ""
+                                }
+                            }
+                        ) {
+                            Text("添加")
+                        }
+                    }
+                    if (blockedKeywords.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(blockedKeywords.sorted(), key = { it }) { keyword ->
+                                InputChip(
+                                    selected = false,
+                                    onClick = { vm.removeBlockedKeyword(keyword) },
+                                    label = { Text(keyword) },
+                                    trailingIcon = {
+                                        Icon(
+                                            Icons.Default.Close,
+                                            contentDescription = "删除关键词",
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             if (knownApps.isNotEmpty()) {
@@ -207,8 +328,11 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
                     headlineContent = { Text("清空所有通知") },
                     supportingContent = { Text("清除主界面与通知栏中已同步的所有消息") },
                     leadingContent = {
-                        Icon(Icons.Default.DeleteSweep, contentDescription = null,
-                            tint = MaterialTheme.colorScheme.error)
+                        Icon(
+                            Icons.Default.DeleteSweep,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error
+                        )
                     },
                     modifier = Modifier.clickable(
                         interactionSource = clearSource,

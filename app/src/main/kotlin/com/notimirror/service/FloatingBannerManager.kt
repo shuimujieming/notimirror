@@ -4,6 +4,8 @@ import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.annotation.SuppressLint
 import android.app.NotificationManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
@@ -35,15 +37,39 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import com.notimirror.MainActivity
+import com.notimirror.utils.AppJumpMapper
 import kotlin.math.abs
 
 private const val TAG = "FloatingBannerManager"
-private const val BANNER_DISPLAY_MS = 4_500L
+private const val DEFAULT_BANNER_DISPLAY_MS = 5_000L
+private const val QUEUED_SHORTEN_MS = 2_200L
+private const val MAX_QUEUED_BANNERS = 5
+private const val MAX_MERGED_LINES = 3
+
+data class BannerPayload(
+    val uid: Int,
+    val appIdentifier: String,
+    val appName: String,
+    val title: String,
+    val message: String,
+    val icon: Bitmap?,
+    val otpCode: String? = null,
+    val silent: Boolean = false,
+    val onlyUpdateIfVisible: Boolean = false,
+    val durationMs: Long = DEFAULT_BANNER_DISPLAY_MS,
+    val openTargetAppOnTap: Boolean = true,
+    val autoCopyOtp: Boolean = true
+)
 
 /**
- * Displays a sleek, native-feeling top floating notification banner using SYSTEM_ALERT_WINDOW,
- * showing ONLY the original iOS app icon, sender/title, and message body (no NotiMirror app icon).
+ * Displays a native-feeling top floating notification banner using SYSTEM_ALERT_WINDOW:
+ * - Shows ONLY the original iOS app icon, sender/title, and message body (no NotiMirror icon)
+ * - Merges consecutive messages from the same sender/app into up to 3 lines so bursts aren't lost
+ * - Queues messages from different apps/senders so nothing gets overwritten immediately
+ * - Shows a one-tap OTP copy pill (and optionally auto-copies OTP to clipboard)
+ * - Tapping jumps straight into the matching local tablet app if installed
  */
 class FloatingBannerManager(private val context: Context) {
 
@@ -51,30 +77,26 @@ class FloatingBannerManager(private val context: Context) {
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private var currentView: View? = null
-    private var currentUid: Int? = null
+    private var currentItem: BannerPayload? = null
+    private var currentMergedUids: MutableSet<Int> = mutableSetOf()
+    private var currentMergedLines: MutableList<String> = mutableListOf()
+    private val pendingQueue = ArrayDeque<BannerPayload>()
     private var dismissRunnable: Runnable? = null
     private var activeRingtone: Ringtone? = null
 
     fun canDrawOverlays(): Boolean = Settings.canDrawOverlays(context)
 
-    fun show(
-        uid: Int,
-        appName: String,
-        title: String,
-        message: String,
-        icon: Bitmap?,
-        silent: Boolean = false,
-        onlyUpdateIfVisible: Boolean = false
-    ) {
+    fun show(payload: BannerPayload) {
         if (!canDrawOverlays()) return
         mainHandler.post {
-            showOnMainThread(uid, appName, title, message, icon, silent, onlyUpdateIfVisible)
+            handleIncomingOnMainThread(payload)
         }
     }
 
     fun dismissIfMatches(uid: Int) {
         mainHandler.post {
-            if (currentUid == uid) {
+            pendingQueue.removeAll { it.uid == uid }
+            if (currentMergedUids.remove(uid) && currentMergedUids.isEmpty() && currentView != null) {
                 dismissCurrent(animate = true)
             }
         }
@@ -82,37 +104,129 @@ class FloatingBannerManager(private val context: Context) {
 
     fun dismissAll() {
         mainHandler.post {
+            pendingQueue.clear()
             dismissCurrent(animate = false)
         }
     }
 
-    @SuppressLint("ClickableViewAccessibility")
-    private fun showOnMainThread(
-        uid: Int,
-        appName: String,
-        title: String,
-        message: String,
-        icon: Bitmap?,
-        silent: Boolean,
-        onlyUpdateIfVisible: Boolean
-    ) {
-        val isUpdatingSame = (currentUid == uid && currentView != null)
-        if (onlyUpdateIfVisible && !isUpdatingSame) return
+    private fun handleIncomingOnMainThread(payload: BannerPayload) {
+        val active = currentItem
+        val isSameUid = active != null && currentView != null && payload.uid in currentMergedUids
 
-        val dndActive = isDoNotDisturbActive()
-        val screenOn = (context.getSystemService(Context.POWER_SERVICE) as? PowerManager)?.isInteractive ?: true
-
-        if (!isUpdatingSame && !silent && !dndActive) {
-            playAlertSoundAndHaptic()
-        }
-
-        // If screen is off or Total Silence DND is enabled, don't draw an overlay view
-        if (!screenOn || isTotalSilenceActive()) {
+        if (payload.onlyUpdateIfVisible && !isSameUid) {
+            // Also refresh queued item in-place if its icon/name arrived while waiting
+            val qIndex = pendingQueue.indexOfFirst { it.uid == payload.uid }
+            if (qIndex >= 0) {
+                pendingQueue[qIndex] = payload.copy(silent = pendingQueue[qIndex].silent)
+            }
             return
         }
 
-        // Remove previous banner cleanly before attaching the new/updated one
-        removeCurrentViewImmediate()
+        // 1. In-place refresh of the currently visible notification (e.g. icon downloaded or modified)
+        if (isSameUid && active != null) {
+            val updatedMessage = if (currentMergedLines.size <= 1) {
+                payload.message
+            } else {
+                currentMergedLines.joinToString("\n")
+            }
+            val merged = payload.copy(
+                message = updatedMessage,
+                otpCode = payload.otpCode ?: active.otpCode
+            )
+            renderBanner(merged, animateEntrance = false, playAlert = false)
+            return
+        }
+
+        // 2. Burst from the SAME app + SAME sender while currently visible -> merge lines cleanly!
+        if (active != null && currentView != null &&
+            payload.appIdentifier.isNotBlank() &&
+            payload.appIdentifier == active.appIdentifier &&
+            payload.title == active.title &&
+            payload.message.isNotBlank()
+        ) {
+            currentMergedUids.add(payload.uid)
+            if (currentMergedLines.lastOrNull() != payload.message) {
+                currentMergedLines.add(payload.message)
+                while (currentMergedLines.size > MAX_MERGED_LINES) {
+                    currentMergedLines.removeAt(0)
+                }
+            }
+            val merged = payload.copy(
+                message = currentMergedLines.joinToString("\n"),
+                otpCode = payload.otpCode ?: active.otpCode
+            )
+            renderBanner(merged, animateEntrance = false, playAlert = !payload.silent)
+            return
+        }
+
+        // 3. Different app or different sender while a banner is already visible -> enqueue so it won't overwrite
+        if (active != null && currentView != null) {
+            // Check if queue already has an entry from the same app+sender; merge into that queued entry
+            val existingIdx = pendingQueue.indexOfFirst {
+                payload.appIdentifier.isNotBlank() &&
+                    it.appIdentifier == payload.appIdentifier &&
+                    it.title == payload.title
+            }
+            if (existingIdx >= 0) {
+                val prev = pendingQueue[existingIdx]
+                val combinedLines = (prev.message.lines() + payload.message)
+                    .filter { it.isNotBlank() }
+                    .takeLast(MAX_MERGED_LINES)
+                    .joinToString("\n")
+                pendingQueue[existingIdx] = prev.copy(
+                    uid = payload.uid,
+                    message = combinedLines,
+                    otpCode = payload.otpCode ?: prev.otpCode,
+                    icon = payload.icon ?: prev.icon
+                )
+            } else {
+                while (pendingQueue.size >= MAX_QUEUED_BANNERS) {
+                    pendingQueue.removeFirst()
+                }
+                pendingQueue.addLast(payload)
+            }
+            // Refresh current banner to show "+N" queue indicator and shorten its remaining time
+            renderBanner(active, animateEntrance = false, playAlert = false, shortenForQueue = true)
+            return
+        }
+
+        // 4. No banner visible right now -> display immediately
+        currentMergedUids.clear()
+        currentMergedUids.add(payload.uid)
+        currentMergedLines.clear()
+        if (payload.message.isNotBlank()) {
+            currentMergedLines.add(payload.message)
+        }
+        renderBanner(payload, animateEntrance = true, playAlert = !payload.silent)
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun renderBanner(
+        item: BannerPayload,
+        animateEntrance: Boolean,
+        playAlert: Boolean,
+        shortenForQueue: Boolean = false
+    ) {
+        val dndActive = isDoNotDisturbActive()
+        val screenOn = (context.getSystemService(Context.POWER_SERVICE) as? PowerManager)?.isInteractive ?: true
+
+        // Auto-copy OTP to clipboard if enabled and not yet copied for this item
+        var otpAutoCopied = false
+        if (item.otpCode != null && item.autoCopyOtp && animateEntrance) {
+            otpAutoCopied = copyToClipboard(item.otpCode)
+        }
+
+        if (playAlert && !dndActive) {
+            playAlertSoundAndHaptic()
+        }
+
+        // If screen is off or Total Silence DND is enabled, skip drawing overlay view
+        if (!screenOn || isTotalSilenceActive()) {
+            pendingQueue.clear()
+            return
+        }
+
+        removeCurrentViewImmediate(clearItem = false)
 
         val density = context.resources.displayMetrics.density
         fun dp(v: Int): Int = (v * density).toInt()
@@ -120,14 +234,15 @@ class FloatingBannerManager(private val context: Context) {
         val isDark = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
 
-        val cardBgColor = if (isDark) Color.parseColor("#F024262B") else Color.parseColor("#F7FFFFFF")
+        val cardBgColor = if (isDark) Color.parseColor("#F224262B") else Color.parseColor("#F8FFFFFF")
         val cardBorderColor = if (isDark) Color.parseColor("#2AFFFFFF") else Color.parseColor("#18000000")
         val titleColor = if (isDark) Color.parseColor("#F5F5F7") else Color.parseColor("#18181B")
         val bodyColor = if (isDark) Color.parseColor("#D1D1D6") else Color.parseColor("#3F3F46")
         val metaColor = if (isDark) Color.parseColor("#8E8E93") else Color.parseColor("#71717A")
+        val otpBgColor = if (isDark) Color.parseColor("#FF0A84FF") else Color.parseColor("#FF007AFF")
 
         val screenWidthPx = context.resources.displayMetrics.widthPixels
-        val maxCardWidthPx = dp(420)
+        val maxCardWidthPx = dp(440)
         val bannerWidthPx = minOf(screenWidthPx - dp(24), maxCardWidthPx)
 
         val rootContainer = FrameLayout(context).apply {
@@ -148,32 +263,31 @@ class FloatingBannerManager(private val context: Context) {
             gravity = Gravity.CENTER_VERTICAL
             background = cardBackground
             elevation = dp(10).toFloat()
-            setPadding(dp(14), dp(12), dp(16), dp(12))
+            setPadding(dp(14), dp(12), dp(14), dp(12))
             layoutParams = FrameLayout.LayoutParams(
                 bannerWidthPx,
                 FrameLayout.LayoutParams.WRAP_CONTENT
             )
         }
 
-        // Left: Original iOS app icon (rounded)
+        // Left: Original iOS app icon
         val iconView = ImageView(context).apply {
             layoutParams = LinearLayout.LayoutParams(dp(44), dp(44)).apply {
                 marginEnd = dp(12)
             }
             scaleType = ImageView.ScaleType.FIT_CENTER
-            if (icon != null) {
-                setImageBitmap(icon)
+            if (item.icon != null) {
+                setImageBitmap(item.icon)
             }
         }
         card.addView(iconView)
 
-        // Right: Text column
+        // Middle: Title + Message column
         val textColumn = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
 
-        // Header row: Title + App Name badge
         val headerRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -183,7 +297,7 @@ class FloatingBannerManager(private val context: Context) {
             )
         }
 
-        val displayTitle = title.ifBlank { appName.ifBlank { "iPhone 通知" } }
+        val displayTitle = item.title.ifBlank { item.appName.ifBlank { "iPhone 通知" } }
         val titleView = TextView(context).apply {
             text = displayTitle
             setTextColor(titleColor)
@@ -195,9 +309,18 @@ class FloatingBannerManager(private val context: Context) {
         }
         headerRow.addView(titleView)
 
-        if (appName.isNotBlank() && appName != displayTitle) {
+        val metaText = buildString {
+            if (item.appName.isNotBlank() && item.appName != displayTitle) {
+                append(item.appName)
+            }
+            if (pendingQueue.isNotEmpty()) {
+                if (isNotEmpty()) append(" · ")
+                append("+${pendingQueue.size}")
+            }
+        }
+        if (metaText.isNotBlank()) {
             val appNameView = TextView(context).apply {
-                text = appName
+                text = metaText
                 setTextColor(metaColor)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
                 maxLines = 1
@@ -214,12 +337,12 @@ class FloatingBannerManager(private val context: Context) {
 
         textColumn.addView(headerRow)
 
-        if (message.isNotBlank()) {
+        if (item.message.isNotBlank()) {
             val messageView = TextView(context).apply {
-                text = message
+                text = item.message
                 setTextColor(bodyColor)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-                maxLines = 2
+                maxLines = MAX_MERGED_LINES
                 ellipsize = TextUtils.TruncateAt.END
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
@@ -232,9 +355,40 @@ class FloatingBannerManager(private val context: Context) {
         }
 
         card.addView(textColumn)
+
+        // Right (optional): One-tap OTP copy pill button
+        val otp = item.otpCode
+        if (!otp.isNullOrBlank()) {
+            val pillBg = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(14).toFloat()
+                setColor(otpBgColor)
+            }
+            val otpButton = TextView(context).apply {
+                text = if (otpAutoCopied) "已复制 $otp" else "复制 $otp"
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                background = pillBg
+                setPadding(dp(10), dp(7), dp(10), dp(7))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    marginStart = dp(10)
+                }
+                setOnClickListener {
+                    copyToClipboard(otp)
+                    Toast.makeText(context, "已复制验证码：$otp", Toast.LENGTH_SHORT).show()
+                    dismissCurrent(animate = true)
+                }
+            }
+            card.addView(otpButton)
+        }
+
         rootContainer.addView(card)
 
-        // Swipe up / left / right to dismiss, tap to open NotiMirror
+        // Swipe up / left / right to dismiss; tap to jump to local app (or NotiMirror)
         var downX = 0f
         var downY = 0f
         var dragging = false
@@ -265,14 +419,13 @@ class FloatingBannerManager(private val context: Context) {
                     val dx = event.rawX - downX
                     val dy = event.rawY - downY
                     if (!dragging && abs(dx) < dp(10) && abs(dy) < dp(10)) {
-                        // Tap -> open NotiMirror and dismiss banner
                         dismissCurrent(animate = false)
-                        val launchIntent = Intent(context, MainActivity::class.java).apply {
-                            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
-                        }
-                        runCatching { context.startActivity(launchIntent) }
+                        openTargetOrFallback(item)
                     } else if (dy < -dp(32) || abs(dx) > dp(72)) {
-                        dismissCurrent(animate = true, slideX = if (abs(dx) > dp(72)) (if (dx > 0) bannerWidthPx.toFloat() else -bannerWidthPx.toFloat()) else 0f)
+                        val slideX = if (abs(dx) > dp(72)) {
+                            if (dx > 0) bannerWidthPx.toFloat() else -bannerWidthPx.toFloat()
+                        } else 0f
+                        dismissCurrent(animate = true, slideX = slideX)
                     } else {
                         v.animate().translationX(0f).translationY(0f).setDuration(150).start()
                     }
@@ -299,9 +452,9 @@ class FloatingBannerManager(private val context: Context) {
         try {
             windowManager.addView(rootContainer, layoutParams)
             currentView = rootContainer
-            currentUid = uid
+            currentItem = item
 
-            if (!isUpdatingSame) {
+            if (animateEntrance) {
                 card.translationY = -dp(90).toFloat()
                 card.alpha = 0f
                 card.animate()
@@ -312,28 +465,56 @@ class FloatingBannerManager(private val context: Context) {
                     .start()
             }
 
-            scheduleDismiss()
+            val delayMs = if (shortenForQueue) {
+                minOf(item.durationMs, QUEUED_SHORTEN_MS)
+            } else {
+                item.durationMs
+            }
+            scheduleDismiss(delayMs)
         } catch (e: Exception) {
             Log.w(TAG, "Failed to add floating banner view: ${e.message}")
             currentView = null
-            currentUid = null
+            currentItem = null
         }
     }
 
-    private fun scheduleDismiss() {
+    private fun openTargetOrFallback(item: BannerPayload) {
+        val targetIntent = if (item.openTargetAppOnTap) {
+            AppJumpMapper.resolveLaunchIntent(context, item.appIdentifier)
+        } else null
+
+        val intentToLaunch = targetIntent ?: Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+        runCatching { context.startActivity(intentToLaunch) }
+    }
+
+    private fun copyToClipboard(text: String): Boolean {
+        return runCatching {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
+            cm.setPrimaryClip(ClipData.newPlainText("NotiMirror", text))
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun scheduleDismiss(delayMs: Long) {
         dismissRunnable?.let { mainHandler.removeCallbacks(it) }
         val runnable = Runnable { dismissCurrent(animate = true) }
         dismissRunnable = runnable
-        mainHandler.postDelayed(runnable, BANNER_DISPLAY_MS)
+        mainHandler.postDelayed(runnable, delayMs)
     }
 
     private fun dismissCurrent(animate: Boolean, slideX: Float = 0f) {
         dismissRunnable?.let { mainHandler.removeCallbacks(it) }
         dismissRunnable = null
-        val view = currentView ?: return
+        val view = currentView ?: run {
+            showNextQueuedIfAny()
+            return
+        }
 
         if (!animate) {
-            removeCurrentViewImmediate()
+            removeCurrentViewImmediate(clearItem = true)
+            showNextQueuedIfAny()
             return
         }
 
@@ -349,18 +530,35 @@ class FloatingBannerManager(private val context: Context) {
         anim.setListener(object : AnimatorListenerAdapter() {
             override fun onAnimationEnd(animation: Animator) {
                 if (currentView === view) {
-                    removeCurrentViewImmediate()
+                    removeCurrentViewImmediate(clearItem = true)
+                    showNextQueuedIfAny()
                 }
             }
         }).start()
     }
 
-    private fun removeCurrentViewImmediate() {
+    private fun showNextQueuedIfAny() {
+        if (pendingQueue.isEmpty()) return
+        val next = pendingQueue.removeFirst()
+        currentMergedUids.clear()
+        currentMergedUids.add(next.uid)
+        currentMergedLines.clear()
+        next.message.lines().filter { it.isNotBlank() }.takeLast(MAX_MERGED_LINES).forEach {
+            currentMergedLines.add(it)
+        }
+        renderBanner(next, animateEntrance = true, playAlert = !next.silent)
+    }
+
+    private fun removeCurrentViewImmediate(clearItem: Boolean) {
         dismissRunnable?.let { mainHandler.removeCallbacks(it) }
         dismissRunnable = null
         val view = currentView ?: return
         currentView = null
-        currentUid = null
+        if (clearItem) {
+            currentItem = null
+            currentMergedUids.clear()
+            currentMergedLines.clear()
+        }
         runCatching { windowManager.removeViewImmediate(view) }
     }
 

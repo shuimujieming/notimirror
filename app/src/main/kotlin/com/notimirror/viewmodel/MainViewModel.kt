@@ -55,6 +55,21 @@ class MainViewModel(
     val floatingBannerEnabled: StateFlow<Boolean> = settings.floatingBannerEnabled
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
 
+    val bannerDurationSec: StateFlow<Int> = settings.bannerDurationSec
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 5)
+
+    val bannerSoundEnabled: StateFlow<Boolean> = settings.bannerSoundEnabled
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+
+    val autoCopyOtp: StateFlow<Boolean> = settings.autoCopyOtp
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+
+    val openTargetAppOnTap: StateFlow<Boolean> = settings.openTargetAppOnTap
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+
+    val blockedKeywords: StateFlow<Set<String>> = settings.blockedKeywords
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
+
     val verboseDebugLogging: StateFlow<Boolean> = settings.verboseDebugLogging
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
@@ -102,6 +117,12 @@ class MainViewModel(
     fun setAutoReconnect(v: Boolean) = viewModelScope.launch { settings.setAutoReconnect(v) }
     fun setShowAndroidNotifications(v: Boolean) = viewModelScope.launch { settings.setShowAndroidNotifications(v) }
     fun setFloatingBannerEnabled(v: Boolean) = viewModelScope.launch { settings.setFloatingBannerEnabled(v) }
+    fun setBannerDurationSec(sec: Int) = viewModelScope.launch { settings.setBannerDurationSec(sec) }
+    fun setBannerSoundEnabled(v: Boolean) = viewModelScope.launch { settings.setBannerSoundEnabled(v) }
+    fun setAutoCopyOtp(v: Boolean) = viewModelScope.launch { settings.setAutoCopyOtp(v) }
+    fun setOpenTargetAppOnTap(v: Boolean) = viewModelScope.launch { settings.setOpenTargetAppOnTap(v) }
+    fun addBlockedKeyword(keyword: String) = viewModelScope.launch { settings.addBlockedKeyword(keyword) }
+    fun removeBlockedKeyword(keyword: String) = viewModelScope.launch { settings.removeBlockedKeyword(keyword) }
     fun testFloatingBanner() = repository.showTestFloatingBanner()
     fun setVerboseDebugLogging(v: Boolean) = viewModelScope.launch { settings.setVerboseDebugLogging(v) }
     fun toggleFilteredApp(bundleId: String) = viewModelScope.launch { settings.toggleFilteredApp(bundleId) }

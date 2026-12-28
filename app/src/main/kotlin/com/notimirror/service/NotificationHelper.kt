@@ -5,12 +5,15 @@ import android.app.NotificationChannelGroup
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
+import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.RemoteInput
@@ -18,6 +21,7 @@ import androidx.core.graphics.drawable.IconCompat
 import com.notimirror.MainActivity
 import com.notimirror.R
 import com.notimirror.data.IPhoneNotification
+import com.notimirror.utils.AppJumpMapper
 import com.notimirror.utils.AppNameFormatter
 
 class NotificationHelper(private val context: Context) {
@@ -40,6 +44,10 @@ class NotificationHelper(private val context: Context) {
         const val ACTION_REPLY = "com.notimirror.ACTION_REPLY"
         const val ACTION_MARK_AS_READ = "com.notimirror.ACTION_MARK_AS_READ"
         const val KEY_TEXT_REPLY = "key_text_reply"
+
+        // One-tap OTP copy action
+        const val ACTION_COPY_OTP = "com.notimirror.ACTION_COPY_OTP"
+        const val EXTRA_OTP_CODE = "otp_code"
     }
 
     private val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -152,7 +160,9 @@ class NotificationHelper(private val context: Context) {
         appIcon: Bitmap? = null,
         silentUpdate: Boolean = false,
         shadeOnlySilent: Boolean = false,
-        showBody: Boolean = true
+        showBody: Boolean = true,
+        otpCode: String? = null,
+        openTargetAppOnTap: Boolean = true
     ) {
         // Check if we have permission to post notifications
         if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) {
@@ -171,13 +181,16 @@ class NotificationHelper(private val context: Context) {
             }
         }
 
-        val intent = Intent(context, MainActivity::class.java).apply {
+        val targetIntent = if (openTargetAppOnTap) {
+            AppJumpMapper.resolveLaunchIntent(context, notification.appIdentifier)
+        } else null
+        val intent = targetIntent ?: Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
         }
 
         val pendingIntent = PendingIntent.getActivity(
             context,
-            0,
+            notification.uid,
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -305,6 +318,26 @@ class NotificationHelper(private val context: Context) {
         }
         if (silentUpdate) {
             builder.setOnlyAlertOnce(true)
+        }
+
+        // Add one-tap OTP copy button directly in the notification shade
+        if (!otpCode.isNullOrBlank()) {
+            val copyIntent = Intent(context, OtpCopyReceiver::class.java).apply {
+                action = ACTION_COPY_OTP
+                putExtra(EXTRA_OTP_CODE, otpCode)
+                putExtra(EXTRA_NOTIFICATION_UID, notification.uid)
+            }
+            val copyPendingIntent = PendingIntent.getBroadcast(
+                context,
+                notification.uid * 5 + 1,
+                copyIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            builder.addAction(
+                R.drawable.ic_notification,
+                "复制验证码 $otpCode",
+                copyPendingIntent
+            )
         }
 
         with(NotificationManagerCompat.from(context)) {
@@ -672,5 +705,15 @@ class MessagingActionReceiver : BroadcastReceiver() {
                 NotificationManagerCompat.from(context).cancel(NotificationHelper.NOTIFICATION_BASE_ID + notificationUid)
             }
         }
+    }
+}
+
+class OtpCopyReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action != NotificationHelper.ACTION_COPY_OTP) return
+        val otpCode = intent.getStringExtra(NotificationHelper.EXTRA_OTP_CODE) ?: return
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        cm?.setPrimaryClip(ClipData.newPlainText("验证码", otpCode))
+        Toast.makeText(context, "已复制验证码：$otpCode", Toast.LENGTH_SHORT).show()
     }
 }

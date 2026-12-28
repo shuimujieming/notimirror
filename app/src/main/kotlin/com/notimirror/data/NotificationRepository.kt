@@ -1,11 +1,15 @@
 package com.notimirror.data
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Bitmap
+import com.notimirror.service.BannerPayload
 import com.notimirror.service.FloatingBannerManager
 import com.notimirror.service.NotificationHelper
 import com.notimirror.utils.AppIconCache
 import com.notimirror.utils.AppNameFormatter
+import com.notimirror.utils.OtpExtractor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -31,9 +35,19 @@ class NotificationRepository(
     @Volatile
     private var floatingBannerEnabled = true
     @Volatile
+    private var bannerDurationSec = 5
+    @Volatile
+    private var bannerSoundEnabled = true
+    @Volatile
+    private var autoCopyOtp = true
+    @Volatile
+    private var openTargetAppOnTap = true
+    @Volatile
     private var verboseDebugLogging = false
     @Volatile
     private var filteredApps: Set<String> = emptySet()
+    @Volatile
+    private var blockedKeywords: Set<String> = emptySet()
 
     private val _notifications = MutableStateFlow<List<IPhoneNotification>>(emptyList())
     val notifications: StateFlow<List<IPhoneNotification>> = _notifications.asStateFlow()
@@ -62,6 +76,26 @@ class NotificationRepository(
 
         appSettings.floatingBannerEnabled.onEach { enabled ->
             floatingBannerEnabled = enabled
+        }.launchIn(scope)
+
+        appSettings.bannerDurationSec.onEach { sec ->
+            bannerDurationSec = sec
+        }.launchIn(scope)
+
+        appSettings.bannerSoundEnabled.onEach { enabled ->
+            bannerSoundEnabled = enabled
+        }.launchIn(scope)
+
+        appSettings.autoCopyOtp.onEach { enabled ->
+            autoCopyOtp = enabled
+        }.launchIn(scope)
+
+        appSettings.openTargetAppOnTap.onEach { enabled ->
+            openTargetAppOnTap = enabled
+        }.launchIn(scope)
+
+        appSettings.blockedKeywords.onEach { keywords ->
+            blockedKeywords = keywords
         }.launchIn(scope)
 
         appSettings.appDisplayNames.onEach { names ->
@@ -155,9 +189,10 @@ class NotificationRepository(
             "MissedCall" -> addCallToHistory(updated, CallType.MISSED)
         }
 
-        // Skip Android notification popup if app is filtered or this is an old pre-existing
-        // lock-screen notification replayed on Bluetooth reconnect (except active incoming calls).
+        // Skip Android notification popup if app is filtered, matches blocked keyword, or is
+        // an old pre-existing lock-screen notification replayed on reconnect (except active calls).
         val isFiltered = cleanAppId in filteredApps
+        val isKeywordBlocked = isBlockedByKeyword(updated)
         val isPreExistingNonCall = updated.eventFlags.isPreExisting &&
             updated.categoryId.name != "IncomingCall"
         val hasContent = if (cleanAppId == "com.apple.MobileSMS") {
@@ -170,19 +205,23 @@ class NotificationRepository(
         val cachedIcon = appIconCache.getCachedIcon(cleanAppId)
         val initialIcon = cachedIcon ?: appIconCache.getFallbackIcon(cleanAppId, resolvedName)
         val isModifiedUpdate = updated.eventId == AncsEventId.NotificationModified
+        val otpCode = if (showBody) OtpExtractor.extract(title, subtitle, message) else null
         val useFloatingBanner = floatingBannerEnabled &&
             floatingBannerManager.canDrawOverlays() &&
             updated.categoryId.name != "IncomingCall"
 
-        if (hasContent && !isFiltered && !isPreExistingNonCall) {
+        if (hasContent && !isFiltered && !isKeywordBlocked && !isPreExistingNonCall) {
             if (useFloatingBanner) {
                 showFloatingBannerFor(
                     updated,
                     resolvedName,
                     initialIcon,
-                    silent = updated.eventFlags.isSilent || isModifiedUpdate,
+                    otpCode = otpCode,
+                    silent = updated.eventFlags.isSilent || isModifiedUpdate || !bannerSoundEnabled,
                     onlyUpdateIfVisible = isModifiedUpdate
                 )
+            } else if (autoCopyOtp && otpCode != null && !isModifiedUpdate) {
+                copyTextToClipboard(otpCode)
             }
             if (showAndroidNotifications) {
                 notificationHelper.showNotification(
@@ -191,7 +230,9 @@ class NotificationRepository(
                     appIcon = initialIcon,
                     silentUpdate = isModifiedUpdate,
                     shadeOnlySilent = useFloatingBanner,
-                    showBody = showBody
+                    showBody = showBody,
+                    otpCode = otpCode,
+                    openTargetAppOnTap = openTargetAppOnTap
                 )
             }
         }
@@ -200,7 +241,7 @@ class NotificationRepository(
         // and silently refresh the active banner & notification once downloaded.
         if (cachedIcon == null && cleanAppId.isNotBlank()) {
             appIconCache.fetchIconIfNeeded(cleanAppId) { downloadedIcon ->
-                if (hasContent && cleanAppId !in filteredApps && !isPreExistingNonCall) {
+                if (hasContent && cleanAppId !in filteredApps && !isBlockedByKeyword(updated) && !isPreExistingNonCall) {
                     val latestName = AppNameFormatter.format(cleanAppId, this)
                     val bannerActive = floatingBannerEnabled &&
                         floatingBannerManager.canDrawOverlays() &&
@@ -210,6 +251,7 @@ class NotificationRepository(
                             updated,
                             latestName,
                             downloadedIcon,
+                            otpCode = otpCode,
                             silent = true,
                             onlyUpdateIfVisible = true
                         )
@@ -221,12 +263,29 @@ class NotificationRepository(
                             appIcon = downloadedIcon,
                             silentUpdate = true,
                             shadeOnlySilent = bannerActive,
-                            showBody = showBody
+                            showBody = showBody,
+                            otpCode = otpCode,
+                            openTargetAppOnTap = openTargetAppOnTap
                         )
                     }
                 }
             }
         }
+    }
+
+    fun isBlockedByKeyword(notification: IPhoneNotification): Boolean {
+        val keywords = blockedKeywords
+        if (keywords.isEmpty()) return false
+        val combined = "${notification.title} ${notification.subtitle} ${notification.message}"
+        return keywords.any { kw -> kw.isNotBlank() && combined.contains(kw, ignoreCase = true) }
+    }
+
+    fun copyTextToClipboard(text: String): Boolean {
+        return runCatching {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
+            cm.setPrimaryClip(ClipData.newPlainText("NotiMirror", text))
+            true
+        }.getOrDefault(false)
     }
 
     fun showTestFloatingBanner() {
@@ -235,12 +294,19 @@ class NotificationRepository(
         val icon = appIconCache.getCachedIcon(sampleAppId)
             ?: appIconCache.getFallbackIcon(sampleAppId, sampleName)
         floatingBannerManager.show(
-            uid = -999,
-            appName = sampleName,
-            title = "测试联系人",
-            message = "原版 iOS 图标悬浮横幅已启用，上滑或左右滑可关闭",
-            icon = icon,
-            silent = false
+            BannerPayload(
+                uid = -999,
+                appIdentifier = sampleAppId,
+                appName = sampleName,
+                title = "测试联系人",
+                message = "您的登录验证码为 849201，点击右侧按钮可直接复制，点击横幅可跳转平板应用",
+                icon = icon,
+                otpCode = "849201",
+                silent = !bannerSoundEnabled,
+                durationMs = bannerDurationSec * 1000L,
+                openTargetAppOnTap = openTargetAppOnTap,
+                autoCopyOtp = false
+            )
         )
     }
 
@@ -248,6 +314,7 @@ class NotificationRepository(
         notification: IPhoneNotification,
         appName: String,
         icon: Bitmap,
+        otpCode: String? = null,
         silent: Boolean,
         onlyUpdateIfVisible: Boolean = false
     ) {
@@ -268,13 +335,20 @@ class NotificationRepository(
             }
         }
         floatingBannerManager.show(
-            uid = notification.uid,
-            appName = appName,
-            title = bannerTitle,
-            message = bannerMessage,
-            icon = icon,
-            silent = silent,
-            onlyUpdateIfVisible = onlyUpdateIfVisible
+            BannerPayload(
+                uid = notification.uid,
+                appIdentifier = notification.appIdentifier,
+                appName = appName,
+                title = bannerTitle,
+                message = bannerMessage,
+                icon = icon,
+                otpCode = otpCode,
+                silent = silent,
+                onlyUpdateIfVisible = onlyUpdateIfVisible,
+                durationMs = bannerDurationSec * 1000L,
+                openTargetAppOnTap = openTargetAppOnTap,
+                autoCopyOtp = autoCopyOtp
+            )
         )
     }
 
@@ -326,11 +400,13 @@ class NotificationRepository(
                     val bannerActive = floatingBannerEnabled &&
                         floatingBannerManager.canDrawOverlays() &&
                         latest.categoryId.name != "IncomingCall"
+                    val latestOtp = if (showBody) OtpExtractor.extract(latest.title, latest.subtitle, latest.message) else null
                     if (bannerActive) {
                         showFloatingBannerFor(
                             latest,
                             displayName,
                             icon,
+                            otpCode = latestOtp,
                             silent = true,
                             onlyUpdateIfVisible = true
                         )
@@ -341,7 +417,9 @@ class NotificationRepository(
                         appIcon = icon,
                         silentUpdate = true,
                         shadeOnlySilent = bannerActive,
-                        showBody = showBody
+                        showBody = showBody,
+                        otpCode = latestOtp,
+                        openTargetAppOnTap = openTargetAppOnTap
                     )
                 }
         }

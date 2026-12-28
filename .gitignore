@@ -16,3 +16,8 @@ app/build/
 gradle/wrapper/gradle-wrapper.jar
 
 app/release/
+
+# Local release signing secrets (never commit)
+*.jks
+*.keystore
+keystore.properties

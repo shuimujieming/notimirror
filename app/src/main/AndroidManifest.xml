@@ -30,6 +30,37 @@
     <!-- Android Auto support -->
     <uses-feature android:name="android.hardware.type.automotive" android:required="false" />
 
+    <!-- Package visibility for direct jump from mirrored notifications to matching local tablet apps -->
+    <queries>
+        <package android:name="com.tencent.mm" />
+        <package android:name="com.tencent.mobileqq" />
+        <package android:name="com.tencent.tim" />
+        <package android:name="com.tencent.wework" />
+        <package android:name="com.alibaba.android.rimet" />
+        <package android:name="com.ss.android.lark" />
+        <package android:name="com.ss.android.ugc.aweme" />
+        <package android:name="com.ss.android.ugc.aweme.lite" />
+        <package android:name="com.xingin.xhs" />
+        <package android:name="tv.danmaku.bili" />
+        <package android:name="com.sina.weibo" />
+        <package android:name="com.eg.android.AlipayGphone" />
+        <package android:name="com.taobao.taobao" />
+        <package android:name="com.taobao.idlefish" />
+        <package android:name="com.jingdong.app.mall" />
+        <package android:name="com.xunmeng.pinduoduo" />
+        <package android:name="com.sankuai.meituan" />
+        <package android:name="me.ele" />
+        <package android:name="org.telegram.messenger" />
+        <package android:name="org.telegram.messenger.web" />
+        <package android:name="com.discord" />
+        <package android:name="com.zhihu.android" />
+        <package android:name="com.netease.cloudmusic" />
+        <package android:name="com.tencent.qqmusic" />
+        <package android:name="com.google.android.gm" />
+        <package android:name="com.microsoft.office.outlook" />
+        <package android:name="com.whatsapp" />
+    </queries>
+
     <application
         android:name=".NotiMirrorApp"
         android:allowBackup="true"
@@ -72,6 +103,15 @@
             <intent-filter>
                 <action android:name="com.notimirror.ACTION_REPLY" />
                 <action android:name="com.notimirror.ACTION_MARK_AS_READ" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Receiver for one-tap OTP copy action from Android notification shade -->
+        <receiver
+            android:name=".service.OtpCopyReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.notimirror.ACTION_COPY_OTP" />
             </intent-filter>
         </receiver>
 
