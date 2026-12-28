@@ -82,6 +82,9 @@ class AppSettings(private val context: Context) {
     suspend fun setBannerStyleMode(mode: String) = context.dataStore.edit { it[Keys.BANNER_STYLE_MODE] = mode }
     suspend fun setBannerPosition(pos: String) = context.dataStore.edit { it[Keys.BANNER_POSITION] = pos }
     suspend fun setBannerPaused(v: Boolean) = context.dataStore.edit { it[Keys.BANNER_PAUSED] = v }
+    suspend fun toggleBannerPaused() = context.dataStore.edit {
+        it[Keys.BANNER_PAUSED] = !(it[Keys.BANNER_PAUSED] ?: false)
+    }
     suspend fun setBannerDurationSec(v: Int) = context.dataStore.edit { it[Keys.BANNER_DURATION_SEC] = v.coerceIn(2, 12) }
     suspend fun setBannerSoundEnabled(v: Boolean) = context.dataStore.edit { it[Keys.BANNER_SOUND_ENABLED] = v }
     suspend fun setSyncDismissToIPhone(v: Boolean) = context.dataStore.edit { it[Keys.SYNC_DISMISS_TO_IPHONE] = v }
@@ -138,7 +141,9 @@ class AppSettings(private val context: Context) {
                 if (separator <= 0) {
                     null
                 } else {
-                    line.substring(0, separator).urlDecode() to line.substring(separator + 1).urlDecode()
+                    runCatching {
+                        line.substring(0, separator).urlDecode() to line.substring(separator + 1).urlDecode()
+                    }.getOrNull()
                 }
             }
             .toMap()

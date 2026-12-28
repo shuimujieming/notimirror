@@ -1,5 +1,6 @@
 package com.notimirror.ble
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
@@ -8,8 +9,10 @@ import android.bluetooth.BluetoothGattCharacteristic
 import android.bluetooth.BluetoothGattDescriptor
 import android.bluetooth.BluetoothProfile
 import android.content.Context
+import android.content.pm.PackageManager
 import android.os.Build
 import android.util.Log
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -249,6 +252,13 @@ class BleConnectionManager(private val context: Context) {
      *   passive reconnection when the iPhone returns into range.
      */
     fun connect(device: BluetoothDevice, autoConnect: Boolean = false) {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            Log.w(TAG, "Cannot connect to ${device.address}: BLUETOOTH_CONNECT permission missing")
+            _connectionState.value = ConnectionState.Error("缺少蓝牙连接权限")
+            return
+        }
         synchronized(gattLock) {
             val currentState = _connectionState.value
             val sameDevice = connectedDevice?.address == device.address
@@ -285,7 +295,20 @@ class BleConnectionManager(private val context: Context) {
             isPassiveAutoConnect = autoConnect
             Log.d(TAG, "Connecting to ${device.address} (autoConnect=$autoConnect)")
             _connectionState.value = ConnectionState.Connecting
-            val newGatt = device.connectGatt(context, autoConnect, gattCallback, BluetoothDevice.TRANSPORT_LE)
+            val newGatt = try {
+                device.connectGatt(context, autoConnect, gattCallback, BluetoothDevice.TRANSPORT_LE)
+            } catch (e: SecurityException) {
+                Log.w(TAG, "connectGatt blocked by SecurityException: ${e.message}")
+                isPassiveAutoConnect = false
+                _connectionState.value = ConnectionState.Error("缺少蓝牙连接权限")
+                return
+            }
+            if (newGatt == null) {
+                Log.w(TAG, "connectGatt returned null for ${device.address}")
+                isPassiveAutoConnect = false
+                _connectionState.value = ConnectionState.Disconnected
+                return
+            }
             this.gatt = newGatt
             connectTimeoutJob?.cancel()
             connectTimeoutJob = if (!autoConnect) {

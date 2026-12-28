@@ -1,5 +1,6 @@
 package com.notimirror.service
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -11,9 +12,13 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.os.Build
 import android.os.IBinder
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.notimirror.MainActivity
 import com.notimirror.NotiMirrorApp
@@ -96,10 +101,33 @@ class AncsForegroundService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        if (!hasBluetoothConnectPermission()) {
+            Log.w(TAG, "Missing BLUETOOTH_CONNECT permission — stopping foreground service safely")
+            stopSelf()
+            return
+        }
         // Touch ancsClient to ensure its init {} block runs before BLE events arrive
         app.container.ancsClient
         createNotificationChannel()
-        startForeground(NOTIFICATION_ID, buildNotification("等待连接 iPhone…"))
+        val fgStarted = runCatching {
+            val fgType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+            } else {
+                0
+            }
+            ServiceCompat.startForeground(
+                this,
+                NOTIFICATION_ID,
+                buildNotification("等待连接 iPhone…"),
+                fgType
+            )
+        }.onFailure { e ->
+            Log.w(TAG, "Failed to enter foreground (permission revoked?): ${e.message}")
+        }.isSuccess
+        if (!fgStarted) {
+            stopSelf()
+            return
+        }
         ContextCompat.registerReceiver(
             this,
             bluetoothStateReceiver,
@@ -163,8 +191,7 @@ class AncsForegroundService : Service() {
             }
             ACTION_TOGGLE_PAUSE -> {
                 scope.launch {
-                    val current = settings.bannerPaused.first()
-                    settings.setBannerPaused(!current)
+                    settings.toggleBannerPaused()
                 }
             }
         }
@@ -182,8 +209,20 @@ class AncsForegroundService : Service() {
         super.onDestroy()
     }
 
+    private fun hasBluetoothConnectPermission(): Boolean {
+        return ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.BLUETOOTH_CONNECT
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
     private fun reconnectToAddress(address: String, autoConnect: Boolean = false) {
         scope.launch {
+            if (!hasBluetoothConnectPermission()) {
+                Log.w(TAG, "Missing BLUETOOTH_CONNECT permission, skipping reconnect")
+                updateNotification("缺少蓝牙连接权限")
+                return@launch
+            }
             @Suppress("MissingPermission")
             val adapter = (getSystemService(BLUETOOTH_SERVICE) as BluetoothManager).adapter
             if (adapter == null || !adapter.isEnabled) {
@@ -322,6 +361,7 @@ class AncsForegroundService : Service() {
             .setContentTitle("果讯流转")
             .setContentText(displayText)
             .setSmallIcon(R.drawable.ic_notification)
+            .setColor(0xFF0A84FF.toInt())
             .setContentIntent(openIntent)
             .addAction(R.drawable.ic_notification, pauseLabel, togglePauseIntent)
             .setOngoing(true)

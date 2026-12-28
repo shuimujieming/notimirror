@@ -156,7 +156,7 @@ class MainViewModel(
     fun setBannerStyleMode(mode: String) = viewModelScope.launch { settings.setBannerStyleMode(mode) }
     fun setBannerPosition(pos: String) = viewModelScope.launch { settings.setBannerPosition(pos) }
     fun setBannerPaused(v: Boolean) = viewModelScope.launch { settings.setBannerPaused(v) }
-    fun toggleBannerPaused() = viewModelScope.launch { settings.setBannerPaused(!bannerPaused.value) }
+    fun toggleBannerPaused() = viewModelScope.launch { settings.toggleBannerPaused() }
     fun setBannerDurationSec(sec: Int) = viewModelScope.launch { settings.setBannerDurationSec(sec) }
     fun setBannerSoundEnabled(v: Boolean) = viewModelScope.launch { settings.setBannerSoundEnabled(v) }
     fun setSyncDismissToIPhone(v: Boolean) = viewModelScope.launch { settings.setSyncDismissToIPhone(v) }

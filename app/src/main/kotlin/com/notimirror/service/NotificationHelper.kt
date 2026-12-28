@@ -237,7 +237,6 @@ class NotificationHelper(private val context: Context) {
             "IncomingCall" -> R.drawable.ic_call
             "MissedCall" -> R.drawable.ic_call_missed
             "Email" -> R.drawable.ic_email
-            "Social" -> R.drawable.ic_iphone  // Use iPhone icon for social instead of share
             else -> R.drawable.ic_notification
         }
 
@@ -290,6 +289,7 @@ class NotificationHelper(private val context: Context) {
             .setWhen(System.currentTimeMillis())
             .setShowWhen(true)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC) // Show full title/text directly without hiding behind collapsed summary
+            .setColor(0xFF0A84FF.toInt())
             .setCategory(
                 if (isMessagingApp) NotificationCompat.CATEGORY_MESSAGE
                 else when (notification.categoryId.name) {
@@ -458,16 +458,13 @@ class NotificationHelper(private val context: Context) {
             )
         }
 
-        // Use MessagingStyle for better Android Auto display
-        val person = androidx.core.app.Person.Builder()
-            .setName(callerName)
-            .setImportant(true)
-            .build()
-
-        val messagingStyle = NotificationCompat.MessagingStyle(person)
-            .setConversationTitle("iPhone 来电")
-
-        builder.setStyle(messagingStyle)
+        // Display caller name and phone number clearly (avoid empty MessagingStyle hiding text on Android 14+)
+        val callBody = if (phoneNumber.isNotBlank() && phoneNumber != callerName) {
+            "$callerName\n$phoneNumber"
+        } else {
+            callerName
+        }
+        builder.setStyle(NotificationCompat.BigTextStyle().bigText(callBody))
 
         // Add Car Extender for Android Auto
         val carExtender = NotificationCompat.CarExtender()

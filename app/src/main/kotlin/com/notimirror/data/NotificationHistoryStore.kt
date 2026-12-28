@@ -19,6 +19,7 @@ class NotificationHistoryStore(private val historyFile: File) {
 
     constructor(context: Context) : this(File(context.filesDir, HISTORY_FILE_NAME))
 
+    @Synchronized
     fun load(): List<IPhoneNotification> {
         if (!historyFile.exists() || historyFile.length() == 0L) return emptyList()
         return runCatching {
@@ -29,6 +30,7 @@ class NotificationHistoryStore(private val historyFile: File) {
         }.getOrDefault(emptyList())
     }
 
+    @Synchronized
     fun save(notifications: List<IPhoneNotification>) {
         runCatching {
             val toPersist = notifications
@@ -47,8 +49,11 @@ class NotificationHistoryStore(private val historyFile: File) {
         }
     }
 
+    @Synchronized
     fun clear() {
         runCatching {
+            val tempFile = File(historyFile.parentFile, "$HISTORY_FILE_NAME.tmp")
+            if (tempFile.exists()) tempFile.delete()
             if (historyFile.exists()) historyFile.delete()
         }
     }
