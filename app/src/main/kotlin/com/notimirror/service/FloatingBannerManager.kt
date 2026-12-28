@@ -3,11 +3,15 @@ package com.notimirror.service
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.annotation.SuppressLint
+import android.app.AppOpsManager
 import android.app.NotificationManager
+import android.app.usage.UsageEvents
+import android.app.usage.UsageStatsManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -22,6 +26,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.os.Process
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.provider.Settings
@@ -84,11 +89,51 @@ class FloatingBannerManager(private val context: Context) {
     private val pendingQueue = ArrayDeque<BannerPayload>()
     private var dismissRunnable: Runnable? = null
     private var activeRingtone: Ringtone? = null
+    private var lastAutoCopiedOtp: String? = null
 
     /** Invoked ONLY when the user explicitly swipes away a banner (not on auto-timeout). */
     var onUserSwipedDismiss: ((uids: Set<Int>) -> Unit)? = null
 
+    private val knownVideoPackages = setOf(
+        "tv.danmaku.bili",
+        "tv.danmaku.bilibilihd",
+        "com.bilibili.app.in",
+        "com.qiyi.video",
+        "com.qiyi.video.pad",
+        "com.tencent.qqlive",
+        "com.tencent.qqlive.pad",
+        "com.youku.phone",
+        "com.hunantv.imgo.activity",
+        "com.google.android.youtube",
+        "com.netflix.mediaclient",
+        "com.miui.video",
+        "com.ss.android.ugc.aweme",
+        "com.ss.android.ugc.aweme.lite",
+        "com.ss.android.article.video",
+        "com.smile.gifmaker",
+        "com.kuaishou.nebula",
+        "air.tv.douyu.android",
+        "com.duowan.kiwi",
+        "org.videolan.vlc",
+        "com.mxtech.videoplayer.ad",
+        "com.mxtech.videoplayer.pro",
+        "com.amazon.avod.thirdpartyclient",
+        "com.disney.disneyplus"
+    )
+
     fun canDrawOverlays(): Boolean = Settings.canDrawOverlays(context)
+
+    fun hasUsageStatsPermission(): Boolean {
+        return runCatching {
+            val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager ?: return false
+            val mode = appOps.unsafeCheckOpNoThrow(
+                AppOpsManager.OPSTR_GET_USAGE_STATS,
+                Process.myUid(),
+                context.packageName
+            )
+            mode == AppOpsManager.MODE_ALLOWED
+        }.getOrDefault(false)
+    }
 
     fun show(payload: BannerPayload) {
         if (!canDrawOverlays()) return
@@ -214,10 +259,15 @@ class FloatingBannerManager(private val context: Context) {
         val dndActive = isDoNotDisturbActive()
         val screenOn = (context.getSystemService(Context.POWER_SERVICE) as? PowerManager)?.isInteractive ?: true
 
-        // Auto-copy OTP to clipboard if enabled and not yet copied for this item
+        // Auto-copy OTP to clipboard if enabled and not yet copied for this code
         var otpAutoCopied = false
-        if (item.otpCode != null && item.autoCopyOtp && animateEntrance) {
+        if (item.otpCode != null && item.autoCopyOtp && item.otpCode != lastAutoCopiedOtp) {
             otpAutoCopied = copyToClipboard(item.otpCode)
+            if (otpAutoCopied) {
+                lastAutoCopiedOtp = item.otpCode
+            }
+        } else if (item.otpCode != null && item.otpCode == lastAutoCopiedOtp) {
+            otpAutoCopied = true
         }
 
         if (playAlert && !dndActive) {
@@ -631,8 +681,13 @@ class FloatingBannerManager(private val context: Context) {
     }
 
     /**
-     * Detects gaming (Xiaomi HyperOS Game Turbo) or landscape video playback so mini capsule
-     * activates only during media/gaming rather than all landscape apps.
+     * Accurately detects gaming or video playback WITHOUT false-triggering on background music:
+     * 1. Xiaomi HyperOS Game Turbo (gb_boosting == 1)
+     * 2. Active AudioPlaybackConfiguration explicitly marked USAGE_GAME or CONTENT_TYPE_MOVIE
+     *    (ignores CONTENT_TYPE_MUSIC from music players)
+     * 3. Foreground app check via UsageStatsManager (when granted): triggers capsule for
+     *    game apps (any orientation) and video apps in landscape, ignoring browsers/chat/notes
+     *    even while background music is playing.
      */
     private fun isInVideoOrGameMode(isLandscape: Boolean): Boolean {
         val isGameBoosting = runCatching {
@@ -640,14 +695,47 @@ class FloatingBannerManager(private val context: Context) {
         }.getOrDefault(false)
         if (isGameBoosting) return true
 
-        if (isLandscape) {
-            val isMediaPlaying = runCatching {
-                val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-                am?.isMusicActive == true
-            }.getOrDefault(false)
-            if (isMediaPlaying) return true
+        val hasExplicitGameOrMovieAudio = runCatching {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            am?.activePlaybackConfigurations?.any { cfg ->
+                val attrs = cfg.audioAttributes
+                attrs.usage == AudioAttributes.USAGE_GAME ||
+                    (isLandscape && attrs.contentType == AudioAttributes.CONTENT_TYPE_MOVIE)
+            } == true
+        }.getOrDefault(false)
+        if (hasExplicitGameOrMovieAudio) return true
+
+        if (hasUsageStatsPermission()) {
+            val fgPkg = getCurrentForegroundPackage()
+            if (!fgPkg.isNullOrBlank()) {
+                if (isLandscape && fgPkg in knownVideoPackages) return true
+                val category = runCatching {
+                    context.packageManager.getApplicationInfo(fgPkg, 0).category
+                }.getOrDefault(ApplicationInfo.CATEGORY_UNDEFINED)
+                if (category == ApplicationInfo.CATEGORY_GAME) return true
+                if (isLandscape && category == ApplicationInfo.CATEGORY_VIDEO) return true
+            }
         }
         return false
+    }
+
+    private fun getCurrentForegroundPackage(): String? {
+        return runCatching {
+            val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager ?: return null
+            val now = System.currentTimeMillis()
+            val events = usm.queryEvents(now - 600_000L, now)
+            val event = UsageEvents.Event()
+            var latestPkg: String? = null
+            var latestTs = 0L
+            while (events.hasNextEvent()) {
+                events.getNextEvent(event)
+                if (event.eventType == UsageEvents.Event.ACTIVITY_RESUMED && event.timeStamp >= latestTs) {
+                    latestTs = event.timeStamp
+                    latestPkg = event.packageName
+                }
+            }
+            latestPkg
+        }.getOrNull()
     }
 
     private fun isDoNotDisturbActive(): Boolean {

@@ -57,10 +57,12 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
 
     val lifecycleOwner = LocalLifecycleOwner.current
     var hasOverlayPermission by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
+    var hasUsageStatsPermission by remember { mutableStateOf(vm.repository.floatingBannerManager.hasUsageStatsPermission()) }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 hasOverlayPermission = Settings.canDrawOverlays(context)
+                hasUsageStatsPermission = vm.repository.floatingBannerManager.hasUsageStatsPermission()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -146,6 +148,27 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
                         },
                         leadingContent = { Icon(Icons.Default.Style, contentDescription = null) }
                     )
+                }
+
+                if (bannerStyleMode == "video_game_capsule" && !hasUsageStatsPermission) {
+                    item {
+                        ListItem(
+                            headlineContent = { Text("开启「使用情况访问权限」") },
+                            supportingContent = { Text("用于精准识别前台视频/游戏软件，避免横屏听背景音乐时误切胶囊") },
+                            leadingContent = {
+                                Icon(
+                                    Icons.Default.VerifiedUser,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            },
+                            modifier = Modifier.clickable {
+                                runCatching {
+                                    context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+                                }
+                            }
+                        )
+                    }
                 }
 
                 item {
