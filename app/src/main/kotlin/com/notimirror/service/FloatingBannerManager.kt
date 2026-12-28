@@ -117,8 +117,26 @@ class FloatingBannerManager(private val context: Context) {
         "org.videolan.vlc",
         "com.mxtech.videoplayer.ad",
         "com.mxtech.videoplayer.pro",
+        "com.wuziqi.SenPlayer",
         "com.amazon.avod.thirdpartyclient",
         "com.disney.disneyplus"
+    )
+
+    private val musicPackageTokens = listOf(
+        "music", "kuwo", "kugou", "spotify", "soundcloud",
+        "podcast", "ximalaya", "radio", "audible", "karaoke"
+    )
+
+    private val videoPackageTokens = listOf(
+        "video", "player", "movie", "cinema", "anime", "emby", "jellyfin",
+        "plex", "kodi", "mpv", "vlc", "bili", "qiyi", "qqlive", "youku",
+        "youtube", "netflix", "douyu", "huya", "senplayer", "vidhub",
+        "afusekt", "nplayer", "infuse", "nova"
+    )
+
+    private val videoActivityTokens = listOf(
+        "playeractivity", "videoplayer", "videoactivity", "movieplayer",
+        "playvideo", "fullscreenplayer", "videodetail", "vodplayer", "mediaplayer"
     )
 
     fun canDrawOverlays(): Boolean = Settings.canDrawOverlays(context)
@@ -706,35 +724,58 @@ class FloatingBannerManager(private val context: Context) {
         if (hasExplicitGameOrMovieAudio) return true
 
         if (hasUsageStatsPermission()) {
-            val fgPkg = getCurrentForegroundPackage()
-            if (!fgPkg.isNullOrBlank()) {
-                if (isLandscape && fgPkg in knownVideoPackages) return true
+            val fg = getCurrentForegroundActivity()
+            if (fg != null) {
+                val (fgPkg, fgClass) = fg
+                val pkgLower = fgPkg.lowercase()
+                val classLower = fgClass.lowercase()
+
+                // Explicitly exclude music/audio apps (e.g. cn.kuwo.player, com.apple.android.music)
+                val isMusicApp = musicPackageTokens.any { pkgLower.contains(it) }
+                if (isMusicApp) {
+                    Log.d(TAG, "Foreground is music app ($fgPkg) -> standard card")
+                    return false
+                }
+
                 val category = runCatching {
                     context.packageManager.getApplicationInfo(fgPkg, 0).category
                 }.getOrDefault(ApplicationInfo.CATEGORY_UNDEFINED)
+
                 if (category == ApplicationInfo.CATEGORY_GAME) return true
-                if (isLandscape && category == ApplicationInfo.CATEGORY_VIDEO) return true
+
+                if (isLandscape) {
+                    val isVideoPkg = fgPkg in knownVideoPackages ||
+                        category == ApplicationInfo.CATEGORY_VIDEO ||
+                        videoPackageTokens.any { pkgLower.contains(it) }
+                    val isVideoActivity = videoActivityTokens.any { classLower.contains(it) }
+                    if (isVideoPkg || isVideoActivity) {
+                        Log.d(TAG, "Foreground video detected ($fgPkg/$fgClass) -> mini capsule")
+                        return true
+                    }
+                }
             }
         }
         return false
     }
 
-    private fun getCurrentForegroundPackage(): String? {
+    private fun getCurrentForegroundActivity(): Pair<String, String>? {
         return runCatching {
             val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager ?: return null
             val now = System.currentTimeMillis()
-            val events = usm.queryEvents(now - 600_000L, now)
+            val events = usm.queryEvents(now - 1_800_000L, now)
             val event = UsageEvents.Event()
             var latestPkg: String? = null
+            var latestClass: String? = null
             var latestTs = 0L
             while (events.hasNextEvent()) {
                 events.getNextEvent(event)
                 if (event.eventType == UsageEvents.Event.ACTIVITY_RESUMED && event.timeStamp >= latestTs) {
                     latestTs = event.timeStamp
                     latestPkg = event.packageName
+                    latestClass = event.className.orEmpty()
                 }
             }
-            latestPkg
+            if (latestPkg != null) latestPkg to latestClass.orEmpty() else null
         }.getOrNull()
     }
 
