@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.AlignHorizontalRight
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
@@ -154,7 +155,7 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
                     icon = Icons.Default.PictureInPictureAlt,
                     title = "原版图标悬浮横幅",
                     subtitle = if (hasOverlayPermission) {
-                        "屏幕顶部直接弹出原版 iOS 图标与消息（不显示 NotiMirror 图标）"
+                        "屏幕顶部直接弹出原版 iOS 图标与消息（不显示本应用图标）"
                     } else {
                         "需要先授予「显示在其他应用上层」悬浮窗权限"
                     },
@@ -222,7 +223,7 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
                                 }
                             }
                         },
-                        leadingContent = { Icon(Icons.Default.AlignHorizontalRight, contentDescription = null) }
+                        leadingContent = { Icon(Icons.AutoMirrored.Filled.AlignHorizontalRight, contentDescription = null) }
                     )
                 }
 

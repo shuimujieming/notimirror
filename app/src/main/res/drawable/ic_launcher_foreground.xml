@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Landscape Xiaomi Pad translucent glass silhouette (bottom-right) -->
+    <path
+        android:fillColor="#38FFFFFF"
+        android:pathData="M 40.5,45 H 76.5 Q 82,45 82,50.5 V 71.5 Q 82,77 76.5,77 H 40.5 Q 35,77 35,71.5 V 50.5 Q 35,45 40.5,45 Z"
+        android:strokeColor="#F2FFFFFF"
+        android:strokeWidth="2.6" />
+
+    <!-- Tablet bottom gesture bar -->
+    <path
+        android:pathData="M 52,72.5 H 65"
+        android:strokeColor="#CCFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.0" />
+
+    <!-- Subtle handoff flow arc at lower-left -->
+    <path
+        android:pathData="M 26.5,61.5 Q 26.5,67.5 31.2,68.8"
+        android:strokeColor="#C8FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.2" />
+    <path
+        android:fillColor="#E6FFFFFF"
+        android:pathData="M 28.9,62.8 A 1.6,1.6 0 1,0 32.1,62.8 A 1.6,1.6 0 1,0 28.9,62.8 Z" />
+
+    <!-- Soft drop shadow under floating notification card -->
+    <path
+        android:fillColor="#2600296B"
+        android:pathData="M 34,33.5 H 62 Q 69,33.5 69,40.5 V 50.5 Q 69,57.5 62,57.5 H 34 Q 27,57.5 27,50.5 V 40.5 Q 27,33.5 34,33.5 Z" />
+
+    <!-- Floating iPhone notification card (top-left overlapping onto tablet) -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M 33,31 H 61 Q 68,31 68,38 V 48 Q 68,55 61,55 H 33 Q 26,55 26,48 V 38 Q 26,31 33,31 Z" />
+
+    <!-- Mini rounded app icon inside notification card -->
+    <path android:pathData="M 34.5,37.5 H 39.5 Q 42.5,37.5 42.5,40.5 V 45.5 Q 42.5,48.5 39.5,48.5 H 34.5 Q 31.5,48.5 31.5,45.5 V 40.5 Q 31.5,37.5 34.5,37.5 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="42.5"
+                android:endY="48.5"
+                android:startX="31.5"
+                android:startY="37.5"
+                android:type="linear">
+                <item
+                    android:color="#FF1D5EFF"
+                    android:offset="0.0" />
+                <item
+                    android:color="#FF22C3EE"
+                    android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Message title & body bars inside notification card -->
+    <path
+        android:pathData="M 46.5,40.5 H 61.5"
+        android:strokeColor="#FF1D4ED8"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.8" />
+    <path
+        android:pathData="M 46.5,46.0 H 56.5"
+        android:strokeColor="#FF93C5FD"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.4" />
+
+    <!-- Xiaomi HyperOS signature coral-orange notification badge dot -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M 61.3,32.5 A 6.2,6.2 0 1,0 73.7,32.5 A 6.2,6.2 0 1,0 61.3,32.5 Z" />
+    <path
+        android:fillColor="#FFFF6900"
+        android:pathData="M 63.4,32.5 A 4.1,4.1 0 1,0 71.6,32.5 A 4.1,4.1 0 1,0 63.4,32.5 Z" />
+</vector>

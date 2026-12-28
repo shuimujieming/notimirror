@@ -36,7 +36,7 @@ fun PermissionsScreen(permissionsState: MultiplePermissionsState) {
         )
         Spacer(Modifier.height(16.dp))
         Text(
-            "NotiMirror 需要蓝牙、定位和通知权限，用于通过低功耗蓝牙连接你的 iPhone 并同步消息提醒。",
+            "果讯流转需要蓝牙、定位和通知权限，用于通过低功耗蓝牙连接你的 iPhone 并同步消息提醒。",
             style = MaterialTheme.typography.bodyMedium,
             textAlign = TextAlign.Center,
             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)

@@ -139,7 +139,7 @@ fun DashboardScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("NotiMirror") },
+                title = { Text("果讯流转") },
                 actions = {
                     if (!isWideLandscape) {
                         IconButton(onClick = {
@@ -326,29 +326,36 @@ fun DashboardScreen(
             }
         } else {
             // Portrait / compact centered single-column layout
-            Box(
+            Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(paddingValues),
-                contentAlignment = Alignment.TopCenter
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
+                if (bannerPaused) {
+                    Box(
+                        modifier = Modifier
+                            .widthIn(max = 720.dp)
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 4.dp)
+                    ) {
+                        PausedNoticeBanner(onResume = {
+                            vm.setBannerPaused(false)
+                            Toast.makeText(context, "已恢复弹窗提醒", Toast.LENGTH_SHORT).show()
+                        })
+                    }
+                }
                 if (baseNotifications.isEmpty()) {
-                    EmptyState(connectionState, onNavigatePairing)
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        EmptyState(connectionState, onNavigatePairing)
+                    }
                 } else {
                     Column(
                         modifier = Modifier
-                            .fillMaxHeight()
+                            .weight(1f)
                             .widthIn(max = 720.dp)
                             .fillMaxWidth()
                     ) {
-                        if (bannerPaused) {
-                            Box(modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
-                                PausedNoticeBanner(onResume = {
-                                    vm.setBannerPaused(false)
-                                    Toast.makeText(context, "已恢复弹窗提醒", Toast.LENGTH_SHORT).show()
-                                })
-                            }
-                        }
                         AnimatedVisibility(visible = searchExpanded) {
                             OutlinedTextField(
                                 value = searchQuery,

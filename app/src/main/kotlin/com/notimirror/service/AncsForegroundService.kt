@@ -319,7 +319,7 @@ class AncsForegroundService : Service() {
         val displayText = if (isBannerPaused) "$text · 已暂停弹窗" else text
         val pauseLabel = if (isBannerPaused) "恢复弹窗" else "暂停弹窗"
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("NotiMirror")
+            .setContentTitle("果讯流转")
             .setContentText(displayText)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentIntent(openIntent)

@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Monochrome tablet outline + floating notification pill for themed icons -->
+    <path
+        android:pathData="M 40.5,45 H 76.5 Q 82,45 82,50.5 V 71.5 Q 82,77 76.5,77 H 40.5 Q 35,77 35,71.5 V 50.5 Q 35,45 40.5,45 Z"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="3.0" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M 33,31 H 61 Q 68,31 68,38 V 48 Q 68,55 61,55 H 33 Q 26,55 26,48 V 38 Q 26,31 33,31 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M 63.4,32.5 A 4.5,4.5 0 1,0 72.4,32.5 A 4.5,4.5 0 1,0 63.4,32.5 Z" />
+</vector>
