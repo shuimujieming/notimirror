@@ -59,6 +59,12 @@ class MainViewModel(
     val bannerStyleMode: StateFlow<String> = settings.bannerStyleMode
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "video_game_capsule")
 
+    val bannerPosition: StateFlow<String> = settings.bannerPosition
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "top_center")
+
+    val bannerPaused: StateFlow<Boolean> = settings.bannerPaused
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
     val bannerDurationSec: StateFlow<Int> = settings.bannerDurationSec
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 5)
 
@@ -148,6 +154,9 @@ class MainViewModel(
     fun setShowAndroidNotifications(v: Boolean) = viewModelScope.launch { settings.setShowAndroidNotifications(v) }
     fun setFloatingBannerEnabled(v: Boolean) = viewModelScope.launch { settings.setFloatingBannerEnabled(v) }
     fun setBannerStyleMode(mode: String) = viewModelScope.launch { settings.setBannerStyleMode(mode) }
+    fun setBannerPosition(pos: String) = viewModelScope.launch { settings.setBannerPosition(pos) }
+    fun setBannerPaused(v: Boolean) = viewModelScope.launch { settings.setBannerPaused(v) }
+    fun toggleBannerPaused() = viewModelScope.launch { settings.setBannerPaused(!bannerPaused.value) }
     fun setBannerDurationSec(sec: Int) = viewModelScope.launch { settings.setBannerDurationSec(sec) }
     fun setBannerSoundEnabled(v: Boolean) = viewModelScope.launch { settings.setBannerSoundEnabled(v) }
     fun setSyncDismissToIPhone(v: Boolean) = viewModelScope.launch { settings.setSyncDismissToIPhone(v) }

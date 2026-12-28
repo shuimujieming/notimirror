@@ -1,8 +1,11 @@
 package com.notimirror.ui
 
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.PowerManager
 import android.provider.Settings
+import androidx.core.app.NotificationManagerCompat
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -24,10 +27,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.notimirror.BuildConfig
 import com.notimirror.utils.AppNameFormatter
 import com.notimirror.viewmodel.MainViewModel
@@ -42,6 +46,7 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
     val showAndroidNotifications by vm.showAndroidNotifications.collectAsState()
     val floatingBannerEnabled by vm.floatingBannerEnabled.collectAsState()
     val bannerStyleMode by vm.bannerStyleMode.collectAsState()
+    val bannerPosition by vm.bannerPosition.collectAsState()
     val bannerDurationSec by vm.bannerDurationSec.collectAsState()
     val bannerSoundEnabled by vm.bannerSoundEnabled.collectAsState()
     val syncDismissToIPhone by vm.syncDismissToIPhone.collectAsState()
@@ -57,13 +62,17 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
     var newKeyword by remember { mutableStateOf("") }
 
     val lifecycleOwner = LocalLifecycleOwner.current
+    var hasNotificationPermission by remember { mutableStateOf(NotificationManagerCompat.from(context).areNotificationsEnabled()) }
     var hasOverlayPermission by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
     var hasUsageStatsPermission by remember { mutableStateOf(vm.repository.floatingBannerManager.hasUsageStatsPermission()) }
+    var isIgnoringBatteryOpt by remember { mutableStateOf(checkIgnoringBatteryOptimizations(context)) }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
+                hasNotificationPermission = NotificationManagerCompat.from(context).areNotificationsEnabled()
                 hasOverlayPermission = Settings.canDrawOverlays(context)
                 hasUsageStatsPermission = vm.repository.floatingBannerManager.hasUsageStatsPermission()
+                isIgnoringBatteryOpt = checkIgnoringBatteryOptimizations(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -103,6 +112,41 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
                     .fillMaxWidth(),
                 contentPadding = PaddingValues(vertical = 8.dp)
             ) {
+            item {
+                HealthCheckCard(
+                    hasNotification = hasNotificationPermission,
+                    hasOverlay = hasOverlayPermission,
+                    hasUsageStats = hasUsageStatsPermission,
+                    hasBatteryUnrestricted = isIgnoringBatteryOpt,
+                    onFixNotification = {
+                        val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                        }
+                        runCatching { context.startActivity(intent) }
+                    },
+                    onFixOverlay = {
+                        val intent = Intent(
+                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            Uri.parse("package:${context.packageName}")
+                        )
+                        runCatching { context.startActivity(intent) }
+                    },
+                    onFixUsageStats = {
+                        runCatching { context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }
+                    },
+                    onFixBattery = {
+                        val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                        runCatching { context.startActivity(intent) }.onFailure {
+                            val fallback = Intent(
+                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.parse("package:${context.packageName}")
+                            )
+                            runCatching { context.startActivity(fallback) }
+                        }
+                    }
+                )
+            }
+
             item { SectionHeader("显示与悬浮横幅") }
 
             item {
@@ -158,25 +202,28 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
                     )
                 }
 
-                if (bannerStyleMode == "video_game_capsule" && !hasUsageStatsPermission) {
-                    item {
-                        ListItem(
-                            headlineContent = { Text("开启「使用情况访问权限」") },
-                            supportingContent = { Text("用于精准识别前台视频/游戏软件，避免横屏听背景音乐时误切胶囊") },
-                            leadingContent = {
-                                Icon(
-                                    Icons.Default.VerifiedUser,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary
-                                )
-                            },
-                            modifier = Modifier.clickable {
-                                runCatching {
-                                    context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+                item {
+                    ListItem(
+                        headlineContent = { Text("横幅位置") },
+                        supportingContent = {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(top = 6.dp)
+                            ) {
+                                listOf(
+                                    "top_center" to "顶部居中",
+                                    "top_end" to "顶部靠右"
+                                ).forEach { (pos, label) ->
+                                    FilterChip(
+                                        selected = bannerPosition == pos,
+                                        onClick = { vm.setBannerPosition(pos) },
+                                        label = { Text(label) }
+                                    )
                                 }
                             }
-                        )
-                    }
+                        },
+                        leadingContent = { Icon(Icons.Default.AlignHorizontalRight, contentDescription = null) }
+                    )
                 }
 
                 item {
@@ -488,4 +535,93 @@ private fun AppFilterRow(
             Switch(checked = isFiltered, onCheckedChange = { onToggle() })
         }
     )
+}
+
+private fun checkIgnoringBatteryOptimizations(context: Context): Boolean {
+    return runCatching {
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+    }.getOrDefault(false)
+}
+
+@Composable
+private fun HealthCheckCard(
+    hasNotification: Boolean,
+    hasOverlay: Boolean,
+    hasUsageStats: Boolean,
+    hasBatteryUnrestricted: Boolean,
+    onFixNotification: () -> Unit,
+    onFixOverlay: () -> Unit,
+    onFixUsageStats: () -> Unit,
+    onFixBattery: () -> Unit
+) {
+    val items = listOf(
+        Triple("通知权限", hasNotification, onFixNotification),
+        Triple("悬浮窗", hasOverlay, onFixOverlay),
+        Triple("使用情况访问", hasUsageStats, onFixUsageStats),
+        Triple("省电无限制", hasBatteryUnrestricted, onFixBattery)
+    )
+    val readyCount = items.count { it.second }
+    val allReady = readyCount == items.size
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = if (allReady) {
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+            } else {
+                MaterialTheme.colorScheme.surfaceVariant
+            }
+        )
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(
+                    if (allReady) Icons.Default.VerifiedUser else Icons.Default.Shield,
+                    contentDescription = null,
+                    tint = if (allReady) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = if (allReady) "权限与后台保活自检 · 全部就绪 (4/4)" else "权限与后台保活自检 ($readyCount/4)",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+            if (!allReady) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "点击未开启项可直接前往系统设置补齐，后台连接更稳",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.horizontalScroll(rememberScrollState())
+            ) {
+                items.forEach { (label, granted, onClick) ->
+                    AssistChip(
+                        onClick = onClick,
+                        label = { Text(label) },
+                        leadingIcon = {
+                            Icon(
+                                if (granted) Icons.Default.CheckCircle else Icons.Default.ErrorOutline,
+                                contentDescription = null,
+                                tint = if (granted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    )
+                }
+            }
+        }
+    }
 }

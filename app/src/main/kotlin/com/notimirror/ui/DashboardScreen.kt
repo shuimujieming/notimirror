@@ -57,6 +57,7 @@ fun DashboardScreen(
     val notifications by vm.notifications.collectAsState()
     val connectionState by vm.connectionState.collectAsState()
     val showBody by vm.showBody.collectAsState()
+    val bannerPaused by vm.bannerPaused.collectAsState()
     val filteredApps by vm.filteredApps.collectAsState()
     val blockedKeywords by vm.blockedKeywords.collectAsState()
     val lastDeviceAddress by vm.lastDeviceAddress.collectAsState()
@@ -151,6 +152,21 @@ fun DashboardScreen(
                             )
                         }
                     }
+                    IconButton(onClick = {
+                        val nextPaused = !bannerPaused
+                        vm.setBannerPaused(nextPaused)
+                        Toast.makeText(
+                            context,
+                            if (nextPaused) "已暂停弹窗提醒（消息仍会静默记录）" else "已恢复弹窗提醒",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }) {
+                        Icon(
+                            if (bannerPaused) Icons.Default.NotificationsOff else Icons.Default.NotificationsActive,
+                            contentDescription = if (bannerPaused) "恢复弹窗提醒" else "暂停弹窗提醒",
+                            tint = if (bannerPaused) MaterialTheme.colorScheme.error else LocalContentColor.current
+                        )
+                    }
                     ConnectionBadge(connectionState, onNavigatePairing)
                     IconButton(onClick = onNavigateDebug) {
                         Icon(Icons.Default.BugReport, contentDescription = "调试日志")
@@ -185,6 +201,13 @@ fun DashboardScreen(
                             .padding(12.dp)
                     ) {
                         SidebarConnectionCard(connectionState, onNavigatePairing)
+                        if (bannerPaused) {
+                            Spacer(Modifier.height(8.dp))
+                            PausedNoticeBanner(onResume = {
+                                vm.setBannerPaused(false)
+                                Toast.makeText(context, "已恢复弹窗提醒", Toast.LENGTH_SHORT).show()
+                            })
+                        }
                         Spacer(Modifier.height(10.dp))
                         OutlinedTextField(
                             value = searchQuery,
@@ -318,6 +341,14 @@ fun DashboardScreen(
                             .widthIn(max = 720.dp)
                             .fillMaxWidth()
                     ) {
+                        if (bannerPaused) {
+                            Box(modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
+                                PausedNoticeBanner(onResume = {
+                                    vm.setBannerPaused(false)
+                                    Toast.makeText(context, "已恢复弹窗提醒", Toast.LENGTH_SHORT).show()
+                                })
+                            }
+                        }
                         AnimatedVisibility(visible = searchExpanded) {
                             OutlinedTextField(
                                 value = searchQuery,
@@ -412,6 +443,37 @@ fun DashboardScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun PausedNoticeBanner(onResume: () -> Unit) {
+    Surface(
+        color = MaterialTheme.colorScheme.errorContainer,
+        shape = RoundedCornerShape(10.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onResume)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                Icons.Default.NotificationsOff,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onErrorContainer,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = "专注模式：已暂停弹窗（点此恢复）",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

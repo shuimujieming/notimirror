@@ -43,6 +43,7 @@ private const val NOTIFICATION_ID = 1
 
 const val ACTION_CONNECT = "com.notimirror.action.CONNECT"
 const val ACTION_DISCONNECT = "com.notimirror.action.DISCONNECT"
+const val ACTION_TOGGLE_PAUSE = "com.notimirror.action.TOGGLE_PAUSE"
 const val EXTRA_DEVICE_ADDRESS = "device_address"
 
 class AncsForegroundService : Service() {
@@ -60,6 +61,10 @@ class AncsForegroundService : Service() {
     private var reconnectJob: Job? = null
     private var reconnectAttempt = 0
     private var inPassiveWaitMode = false
+    @Volatile
+    private var lastStatusText = "等待连接 iPhone…"
+    @Volatile
+    private var isBannerPaused = false
     private val fastRetryDelaysMs = longArrayOf(3_000L, 5_000L)
 
     private val bluetoothStateReceiver = object : BroadcastReceiver() {
@@ -102,6 +107,10 @@ class AncsForegroundService : Service() {
             ContextCompat.RECEIVER_EXPORTED
         )
         observeConnectionState()
+        settings.bannerPaused.onEach { paused ->
+            isBannerPaused = paused
+            updateNotification(lastStatusText)
+        }.launchIn(scope)
 
         // Load last connected device from settings and recover if service started while disconnected
         scope.launch {
@@ -151,6 +160,12 @@ class AncsForegroundService : Service() {
                 cancelPendingReconnect()
                 connectionManager.disconnect()
                 stopSelf()
+            }
+            ACTION_TOGGLE_PAUSE -> {
+                scope.launch {
+                    val current = settings.bannerPaused.first()
+                    settings.setBannerPaused(!current)
+                }
             }
         }
         return START_STICKY
@@ -288,20 +303,34 @@ class AncsForegroundService : Service() {
     private fun buildNotification(text: String): Notification {
         val openIntent = PendingIntent.getActivity(
             this, 0,
-            Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_IMMUTABLE
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        val togglePauseIntent = PendingIntent.getService(
+            this,
+            1,
+            Intent(this, AncsForegroundService::class.java).apply {
+                action = ACTION_TOGGLE_PAUSE
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val displayText = if (isBannerPaused) "$text · 已暂停弹窗" else text
+        val pauseLabel = if (isBannerPaused) "恢复弹窗" else "暂停弹窗"
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("NotiMirror")
-            .setContentText(text)
+            .setContentText(displayText)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentIntent(openIntent)
+            .addAction(R.drawable.ic_notification, pauseLabel, togglePauseIntent)
             .setOngoing(true)
             .setSilent(true)
             .build()
     }
 
     private fun updateNotification(text: String) {
+        lastStatusText = text
         getSystemService(NotificationManager::class.java)
             .notify(NOTIFICATION_ID, buildNotification(text))
     }

@@ -20,8 +20,8 @@ android {
         applicationId = "com.notimirror"
         minSdk = 31
         targetSdk = 34
-        versionCode = 43
-        versionName = "1.4.3"
+        versionCode = 50
+        versionName = "1.5.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

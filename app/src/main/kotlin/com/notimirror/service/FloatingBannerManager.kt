@@ -22,6 +22,7 @@ import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.Ringtone
 import android.media.RingtoneManager
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -61,10 +62,12 @@ data class BannerPayload(
     val message: String,
     val icon: Bitmap?,
     val otpCode: String? = null,
+    val url: String? = null,
     val silent: Boolean = false,
     val onlyUpdateIfVisible: Boolean = false,
     val durationMs: Long = DEFAULT_BANNER_DISPLAY_MS,
     val bannerStyleMode: String = "video_game_capsule",
+    val bannerPosition: String = "top_center",
     val openTargetAppOnTap: Boolean = true,
     val autoCopyOtp: Boolean = true,
     val mergedUids: Set<Int> = setOf(uid)
@@ -204,7 +207,8 @@ class FloatingBannerManager(private val context: Context) {
                 pendingQueue[qIndex] = prev.copy(
                     appName = payload.appName,
                     icon = payload.icon ?: prev.icon,
-                    otpCode = payload.otpCode ?: prev.otpCode
+                    otpCode = payload.otpCode ?: prev.otpCode,
+                    url = payload.url ?: prev.url
                 )
             }
             return
@@ -219,7 +223,8 @@ class FloatingBannerManager(private val context: Context) {
             }
             val merged = payload.copy(
                 message = updatedMessage,
-                otpCode = payload.otpCode ?: active.otpCode
+                otpCode = payload.otpCode ?: active.otpCode,
+                url = payload.url ?: active.url
             )
             renderBanner(merged, animateEntrance = false, playAlert = false)
             return
@@ -241,7 +246,8 @@ class FloatingBannerManager(private val context: Context) {
             }
             val merged = payload.copy(
                 message = currentMergedLines.joinToString("\n"),
-                otpCode = payload.otpCode ?: active.otpCode
+                otpCode = payload.otpCode ?: active.otpCode,
+                url = payload.url ?: active.url
             )
             renderBanner(merged, animateEntrance = false, playAlert = !payload.silent)
             return
@@ -265,6 +271,7 @@ class FloatingBannerManager(private val context: Context) {
                     uid = payload.uid,
                     message = combinedLines,
                     otpCode = payload.otpCode ?: prev.otpCode,
+                    url = payload.url ?: prev.url,
                     icon = payload.icon ?: prev.icon,
                     mergedUids = prev.mergedUids + payload.uid
                 )
@@ -349,6 +356,7 @@ class FloatingBannerManager(private val context: Context) {
         val bodyColor = if (isDark) Color.parseColor("#D1D1D6") else Color.parseColor("#3F3F46")
         val metaColor = if (isDark) Color.parseColor("#8E8E93") else Color.parseColor("#71717A")
         val otpBgColor = if (isDark) Color.parseColor("#FF0A84FF") else Color.parseColor("#FF007AFF")
+        val linkBgColor = if (isDark) Color.parseColor("#FF30D158") else Color.parseColor("#FF34C759")
 
         val screenWidthPx = context.resources.displayMetrics.widthPixels
         val maxCardWidthPx = if (useCapsule) dp(380) else dp(440)
@@ -413,7 +421,8 @@ class FloatingBannerManager(private val context: Context) {
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
-                maxWidth = bannerWidthPx - dp(if (item.otpCode != null) 140 else 64)
+                val hasActionPill = !item.otpCode.isNullOrBlank() || !item.url.isNullOrBlank()
+                maxWidth = bannerWidthPx - dp(if (hasActionPill) 140 else 64)
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
@@ -510,8 +519,9 @@ class FloatingBannerManager(private val context: Context) {
             card.addView(textColumn)
         }
 
-        // Right (optional): One-tap OTP copy pill button
+        // Right (optional): One-tap OTP copy pill, or one-tap "打开链接" pill
         val otp = item.otpCode
+        val linkUrl = item.url
         if (!otp.isNullOrBlank()) {
             val pillBg = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
@@ -542,6 +552,41 @@ class FloatingBannerManager(private val context: Context) {
                 }
             }
             card.addView(otpButton)
+        } else if (!linkUrl.isNullOrBlank()) {
+            val pillBg = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(14).toFloat()
+                setColor(linkBgColor)
+            }
+            val linkButton = TextView(context).apply {
+                text = "打开链接"
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, if (useCapsule) 11.5f else 12.5f)
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                background = pillBg
+                if (useCapsule) {
+                    setPadding(dp(8), dp(4), dp(8), dp(4))
+                } else {
+                    setPadding(dp(10), dp(7), dp(10), dp(7))
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    marginStart = dp(8)
+                }
+                setOnClickListener {
+                    val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(linkUrl)).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    runCatching { context.startActivity(browserIntent) }
+                        .onFailure {
+                            Toast.makeText(context, "无法打开链接", Toast.LENGTH_SHORT).show()
+                        }
+                    dismissCurrent(animate = true)
+                }
+            }
+            card.addView(linkButton)
         }
 
         rootContainer.addView(card)
@@ -602,6 +647,7 @@ class FloatingBannerManager(private val context: Context) {
         }
 
         val statusBarHeight = getStatusBarHeight(dp(28))
+        val alignEnd = item.bannerPosition == "top_end"
         val layoutParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -611,7 +657,12 @@ class FloatingBannerManager(private val context: Context) {
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            gravity = if (alignEnd) {
+                Gravity.TOP or Gravity.END
+            } else {
+                Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            }
+            x = if (alignEnd) dp(16) else 0
             y = statusBarHeight + dp(if (useCapsule) 4 else 8)
         }
 

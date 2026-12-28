@@ -9,6 +9,7 @@ import com.notimirror.service.FloatingBannerManager
 import com.notimirror.service.NotificationHelper
 import com.notimirror.utils.AppIconCache
 import com.notimirror.utils.AppNameFormatter
+import com.notimirror.utils.LinkExtractor
 import com.notimirror.utils.OtpExtractor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -46,6 +47,10 @@ class NotificationRepository(
     private var floatingBannerEnabled = true
     @Volatile
     private var bannerStyleMode = "video_game_capsule"
+    @Volatile
+    private var bannerPosition = "top_center"
+    @Volatile
+    private var bannerPaused = false
     @Volatile
     private var bannerDurationSec = 5
     @Volatile
@@ -116,6 +121,17 @@ class NotificationRepository(
 
         appSettings.bannerStyleMode.onEach { mode ->
             bannerStyleMode = mode
+        }.launchIn(scope)
+
+        appSettings.bannerPosition.onEach { pos ->
+            bannerPosition = pos
+        }.launchIn(scope)
+
+        appSettings.bannerPaused.onEach { paused ->
+            bannerPaused = paused
+            if (paused) {
+                floatingBannerManager.dismissAll()
+            }
         }.launchIn(scope)
 
         appSettings.bannerDurationSec.onEach { sec ->
@@ -292,7 +308,10 @@ class NotificationRepository(
         val initialIcon = cachedIcon ?: appIconCache.getFallbackIcon(cleanAppId, resolvedName)
         val isModifiedUpdate = updated.eventId == AncsEventId.NotificationModified
         val otpCode = if (showBody) OtpExtractor.extract(title, subtitle, message) else null
+        val detectedUrl = if (showBody) LinkExtractor.extractFirstUrl(title, subtitle, message) else null
+        val isPausedNormal = bannerPaused && updated.categoryId.name != "IncomingCall"
         val useFloatingBanner = floatingBannerEnabled &&
+            !isPausedNormal &&
             floatingBannerManager.canDrawOverlays() &&
             updated.categoryId.name != "IncomingCall"
 
@@ -303,6 +322,7 @@ class NotificationRepository(
                     resolvedName,
                     initialIcon,
                     otpCode = otpCode,
+                    url = detectedUrl,
                     silent = updated.eventFlags.isSilent || isModifiedUpdate || !bannerSoundEnabled,
                     onlyUpdateIfVisible = isModifiedUpdate
                 )
@@ -314,8 +334,8 @@ class NotificationRepository(
                     updated,
                     resolvedAppName = resolvedName,
                     appIcon = initialIcon,
-                    silentUpdate = isModifiedUpdate,
-                    shadeOnlySilent = useFloatingBanner,
+                    silentUpdate = isModifiedUpdate || isPausedNormal,
+                    shadeOnlySilent = useFloatingBanner || isPausedNormal,
                     showBody = showBody,
                     otpCode = otpCode,
                     openTargetAppOnTap = openTargetAppOnTap,
@@ -330,7 +350,9 @@ class NotificationRepository(
             appIconCache.fetchIconIfNeeded(cleanAppId) { downloadedIcon ->
                 if (hasContent && cleanAppId !in filteredApps && !isBlockedByKeyword(updated) && !isPreExistingNonCall) {
                     val latestName = AppNameFormatter.format(cleanAppId, this)
+                    val pausedNow = bannerPaused && updated.categoryId.name != "IncomingCall"
                     val bannerActive = floatingBannerEnabled &&
+                        !pausedNow &&
                         floatingBannerManager.canDrawOverlays() &&
                         updated.categoryId.name != "IncomingCall"
                     if (bannerActive) {
@@ -339,6 +361,7 @@ class NotificationRepository(
                             latestName,
                             downloadedIcon,
                             otpCode = otpCode,
+                            url = detectedUrl,
                             silent = true,
                             onlyUpdateIfVisible = true
                         )
@@ -349,7 +372,7 @@ class NotificationRepository(
                             resolvedAppName = latestName,
                             appIcon = downloadedIcon,
                             silentUpdate = true,
-                            shadeOnlySilent = bannerActive,
+                            shadeOnlySilent = bannerActive || pausedNow,
                             showBody = showBody,
                             otpCode = otpCode,
                             openTargetAppOnTap = openTargetAppOnTap,
@@ -393,6 +416,7 @@ class NotificationRepository(
                 silent = !bannerSoundEnabled,
                 durationMs = bannerDurationSec * 1000L,
                 bannerStyleMode = bannerStyleMode,
+                bannerPosition = bannerPosition,
                 openTargetAppOnTap = openTargetAppOnTap,
                 autoCopyOtp = false
             )
@@ -415,6 +439,7 @@ class NotificationRepository(
         appName: String,
         icon: Bitmap,
         otpCode: String? = null,
+        url: String? = null,
         silent: Boolean,
         onlyUpdateIfVisible: Boolean = false
     ) {
@@ -443,10 +468,12 @@ class NotificationRepository(
                 message = bannerMessage,
                 icon = icon,
                 otpCode = otpCode,
+                url = url,
                 silent = silent,
                 onlyUpdateIfVisible = onlyUpdateIfVisible,
                 durationMs = bannerDurationSec * 1000L,
                 bannerStyleMode = bannerStyleMode,
+                bannerPosition = bannerPosition,
                 openTargetAppOnTap = openTargetAppOnTap,
                 autoCopyOtp = autoCopyOtp
             )
@@ -500,16 +527,20 @@ class NotificationRepository(
                 ?.let { latest ->
                     val icon = appIconCache.getCachedIcon(appIdentifier)
                         ?: appIconCache.getFallbackIcon(appIdentifier, displayName)
+                    val pausedNow = bannerPaused && latest.categoryId.name != "IncomingCall"
                     val bannerActive = floatingBannerEnabled &&
+                        !pausedNow &&
                         floatingBannerManager.canDrawOverlays() &&
                         latest.categoryId.name != "IncomingCall"
                     val latestOtp = if (showBody) OtpExtractor.extract(latest.title, latest.subtitle, latest.message) else null
+                    val latestUrl = if (showBody) LinkExtractor.extractFirstUrl(latest.title, latest.subtitle, latest.message) else null
                     if (bannerActive) {
                         showFloatingBannerFor(
                             latest,
                             displayName,
                             icon,
                             otpCode = latestOtp,
+                            url = latestUrl,
                             silent = true,
                             onlyUpdateIfVisible = true
                         )
@@ -519,7 +550,7 @@ class NotificationRepository(
                         resolvedAppName = displayName,
                         appIcon = icon,
                         silentUpdate = true,
-                        shadeOnlySilent = bannerActive,
+                        shadeOnlySilent = bannerActive || pausedNow,
                         showBody = showBody,
                         otpCode = latestOtp,
                         openTargetAppOnTap = openTargetAppOnTap,

@@ -27,6 +27,8 @@ class AppSettings(private val context: Context) {
         val SHOW_ANDROID_NOTIFICATIONS = booleanPreferencesKey("show_android_notifications")
         val FLOATING_BANNER_ENABLED = booleanPreferencesKey("floating_banner_enabled")
         val BANNER_STYLE_MODE = stringPreferencesKey("banner_style_mode")
+        val BANNER_POSITION = stringPreferencesKey("banner_position")
+        val BANNER_PAUSED = booleanPreferencesKey("banner_paused")
         val BANNER_DURATION_SEC = intPreferencesKey("banner_duration_sec")
         val BANNER_SOUND_ENABLED = booleanPreferencesKey("banner_sound_enabled")
         val SYNC_DISMISS_TO_IPHONE = booleanPreferencesKey("sync_dismiss_to_iphone")
@@ -49,6 +51,9 @@ class AppSettings(private val context: Context) {
     val floatingBannerEnabled: Flow<Boolean> = context.dataStore.data.map { it[Keys.FLOATING_BANNER_ENABLED] ?: true }
     /** "video_game_capsule" | "card" | "landscape_capsule" | "capsule" */
     val bannerStyleMode: Flow<String> = context.dataStore.data.map { it[Keys.BANNER_STYLE_MODE] ?: "video_game_capsule" }
+    /** "top_center" | "top_end" */
+    val bannerPosition: Flow<String> = context.dataStore.data.map { it[Keys.BANNER_POSITION] ?: "top_center" }
+    val bannerPaused: Flow<Boolean> = context.dataStore.data.map { it[Keys.BANNER_PAUSED] ?: false }
     val bannerDurationSec: Flow<Int> = context.dataStore.data.map { (it[Keys.BANNER_DURATION_SEC] ?: 5).coerceIn(2, 12) }
     val bannerSoundEnabled: Flow<Boolean> = context.dataStore.data.map { it[Keys.BANNER_SOUND_ENABLED] ?: true }
     val syncDismissToIPhone: Flow<Boolean> = context.dataStore.data.map { it[Keys.SYNC_DISMISS_TO_IPHONE] ?: true }
@@ -75,6 +80,8 @@ class AppSettings(private val context: Context) {
     suspend fun setShowAndroidNotifications(v: Boolean) = context.dataStore.edit { it[Keys.SHOW_ANDROID_NOTIFICATIONS] = v }
     suspend fun setFloatingBannerEnabled(v: Boolean) = context.dataStore.edit { it[Keys.FLOATING_BANNER_ENABLED] = v }
     suspend fun setBannerStyleMode(mode: String) = context.dataStore.edit { it[Keys.BANNER_STYLE_MODE] = mode }
+    suspend fun setBannerPosition(pos: String) = context.dataStore.edit { it[Keys.BANNER_POSITION] = pos }
+    suspend fun setBannerPaused(v: Boolean) = context.dataStore.edit { it[Keys.BANNER_PAUSED] = v }
     suspend fun setBannerDurationSec(v: Int) = context.dataStore.edit { it[Keys.BANNER_DURATION_SEC] = v.coerceIn(2, 12) }
     suspend fun setBannerSoundEnabled(v: Boolean) = context.dataStore.edit { it[Keys.BANNER_SOUND_ENABLED] = v }
     suspend fun setSyncDismissToIPhone(v: Boolean) = context.dataStore.edit { it[Keys.SYNC_DISMISS_TO_IPHONE] = v }
