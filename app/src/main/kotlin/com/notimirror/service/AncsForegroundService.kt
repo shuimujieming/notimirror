@@ -67,6 +67,8 @@ class AncsForegroundService : Service() {
     private var reconnectAttempt = 0
     private var inPassiveWaitMode = false
     @Volatile
+    private var foregroundActive = false
+    @Volatile
     private var lastStatusText = "等待连接 iPhone…"
     @Volatile
     private var isBannerPaused = false
@@ -128,6 +130,7 @@ class AncsForegroundService : Service() {
             stopSelf()
             return
         }
+        foregroundActive = true
         ContextCompat.registerReceiver(
             this,
             bluetoothStateReceiver,
@@ -153,6 +156,10 @@ class AncsForegroundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!foregroundActive || !hasBluetoothConnectPermission()) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
         when (intent?.action) {
             null -> {
                 // System restarted this START_STICKY service after process eviction

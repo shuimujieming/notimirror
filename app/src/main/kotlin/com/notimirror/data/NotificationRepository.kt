@@ -515,13 +515,15 @@ class NotificationRepository(
             current + (appIdentifier to displayName)
         }
         notificationHelper.updateChannelName(appIdentifier, displayName)
-        if (showAndroidNotifications && appIdentifier !in filteredApps) {
+        if (appIdentifier !in filteredApps) {
             // Silently refresh the latest live notification for this app so its title/channel updates
             // immediately once iOS returns the real display name via GetAppAttributes.
             _notifications.value
                 .firstOrNull {
-                    it.appIdentifier == appIdentifier &&
+                    it.isLiveSession &&
+                        it.appIdentifier == appIdentifier &&
                         !it.eventFlags.isPreExisting &&
+                        !isBlockedByKeyword(it) &&
                         (it.title.isNotBlank() || it.message.isNotBlank())
                 }
                 ?.let { latest ->
@@ -545,17 +547,19 @@ class NotificationRepository(
                             onlyUpdateIfVisible = true
                         )
                     }
-                    notificationHelper.showNotification(
-                        latest,
-                        resolvedAppName = displayName,
-                        appIcon = icon,
-                        silentUpdate = true,
-                        shadeOnlySilent = bannerActive || pausedNow,
-                        showBody = showBody,
-                        otpCode = latestOtp,
-                        openTargetAppOnTap = openTargetAppOnTap,
-                        syncDismissToIPhone = syncDismissToIPhone
-                    )
+                    if (showAndroidNotifications) {
+                        notificationHelper.showNotification(
+                            latest,
+                            resolvedAppName = displayName,
+                            appIcon = icon,
+                            silentUpdate = true,
+                            shadeOnlySilent = bannerActive || pausedNow,
+                            showBody = showBody,
+                            otpCode = latestOtp,
+                            openTargetAppOnTap = openTargetAppOnTap,
+                            syncDismissToIPhone = syncDismissToIPhone
+                        )
+                    }
                 }
         }
         scope.launch {

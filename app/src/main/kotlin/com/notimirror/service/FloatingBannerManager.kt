@@ -28,6 +28,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.os.Process
+import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.provider.Settings
@@ -92,6 +93,7 @@ class FloatingBannerManager(private val context: Context) {
     private var currentMergedLines: MutableList<String> = mutableListOf()
     private val pendingQueue = ArrayDeque<BannerPayload>()
     private var dismissRunnable: Runnable? = null
+    private var dismissDeadlineMs: Long = 0L
     private var activeRingtone: Ringtone? = null
     private var lastAutoCopiedOtp: String? = null
     private var lastAutoCopiedOtpAtMs: Long = 0L
@@ -683,7 +685,13 @@ class FloatingBannerManager(private val context: Context) {
             }
 
             val delayMs = if (shortenForQueue) {
-                minOf(item.durationMs, QUEUED_SHORTEN_MS)
+                val nowUptime = SystemClock.uptimeMillis()
+                val remaining = if (dismissDeadlineMs > 0L) {
+                    (dismissDeadlineMs - nowUptime).coerceAtLeast(300L)
+                } else {
+                    item.durationMs
+                }
+                minOf(remaining, minOf(item.durationMs, QUEUED_SHORTEN_MS))
             } else {
                 item.durationMs
             }
@@ -716,6 +724,7 @@ class FloatingBannerManager(private val context: Context) {
 
     private fun scheduleDismiss(delayMs: Long) {
         dismissRunnable?.let { mainHandler.removeCallbacks(it) }
+        dismissDeadlineMs = SystemClock.uptimeMillis() + delayMs
         val runnable = Runnable { dismissCurrent(animate = true) }
         dismissRunnable = runnable
         mainHandler.postDelayed(runnable, delayMs)
@@ -775,6 +784,7 @@ class FloatingBannerManager(private val context: Context) {
             currentItem = null
             currentMergedUids.clear()
             currentMergedLines.clear()
+            dismissDeadlineMs = 0L
         }
         runCatching { windowManager.removeViewImmediate(view) }
     }

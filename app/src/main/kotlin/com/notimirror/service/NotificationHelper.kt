@@ -180,7 +180,12 @@ class NotificationHelper(private val context: Context) {
                 return
             }
             "MissedCall" -> {
-                showMissedCallNotification(notification, appIcon = appIcon, shadeOnlySilent = shadeOnlySilent)
+                showMissedCallNotification(
+                    notification,
+                    appIcon = appIcon,
+                    shadeOnlySilent = shadeOnlySilent,
+                    syncDismissToIPhone = syncDismissToIPhone
+                )
                 return
             }
         }
@@ -487,7 +492,8 @@ class NotificationHelper(private val context: Context) {
     private fun showMissedCallNotification(
         notification: IPhoneNotification,
         appIcon: Bitmap? = null,
-        shadeOnlySilent: Boolean = false
+        shadeOnlySilent: Boolean = false,
+        syncDismissToIPhone: Boolean = true
     ) {
         // Extract caller info
         val callerName = when {
@@ -560,6 +566,20 @@ class NotificationHelper(private val context: Context) {
                 "回拨",
                 callBackPendingIntent
             )
+        }
+
+        if (syncDismissToIPhone && notification.isLiveSession && notification.eventFlags.hasNegativeAction) {
+            val dismissIntent = Intent(context, DismissRemoteReceiver::class.java).apply {
+                action = ACTION_DISMISS_REMOTE
+                putExtra(EXTRA_NOTIFICATION_UID, notification.uid)
+            }
+            val dismissPendingIntent = PendingIntent.getBroadcast(
+                context,
+                notification.uid * 5 + 2,
+                dismissIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            builder.setDeleteIntent(dismissPendingIntent)
         }
 
         // Show the notification
@@ -663,13 +683,12 @@ class CallActionReceiver : BroadcastReceiver() {
         val notificationUid = intent.getIntExtra(NotificationHelper.EXTRA_NOTIFICATION_UID, -1)
         if (notificationUid == -1) return
 
-        // Stop vibration safely
-        context.getSystemService(Vibrator::class.java)?.cancel()
-
-        // Get the connection manager and repository from the app container
+        // Stop vibration safely and clear active call alert state
         val app = context.applicationContext as? com.notimirror.NotiMirrorApp
         val connectionManager = app?.container?.connectionManager
         val repository = app?.container?.repository
+        repository?.stopActiveCallAlert()
+        context.getSystemService(Vibrator::class.java)?.cancel()
 
         when (intent.action) {
             NotificationHelper.ACTION_ANSWER_CALL -> {
